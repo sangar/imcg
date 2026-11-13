@@ -16,8 +16,9 @@ String contacts_default_dir(Arena *arena);
 // ones are skipped, so the result may be empty.
 Contacts *contacts_load(Arena *arena, String directory);
 
-// contacts_name is the name most cards with handle give it, the first read on a
-// tie, or empty when no card has it.
+// contacts_name is the name the accounts with the most weight give handle, an
+// account weighing its number of cards, halved for each month since it last
+// changed; the first read wins a tie. Empty when no card has handle.
 String contacts_name(const Contacts *contacts, Arena *arena, String handle);
 
 // contacts_chat_name is the chat's display name or, for a chat without one, its

@@ -2,17 +2,19 @@
 
 #include <sqlite3.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 #include "mc/container/strmap.h"
 #include "mc/platform/platform.h"
 #include "mc/text/unicode.h"
 
-// NameVotes are the names the cards holding one handle give it, and how many
-// cards give each. The same person often has a card in several accounts.
+// NameVotes are the names the cards holding one handle give it, and the
+// weight of the accounts giving each. The same person often has a card in
+// several accounts, and an old account may still have an old name.
 typedef struct NameVotes {
     String *names;
-    size_t *counts;
+    double *weights;
     size_t count;
     size_t capacity;
 } NameVotes;
@@ -62,7 +64,7 @@ static String column_string(Arena *arena, sqlite3_stmt *statement, int column)
     return data == NULL ? (String){ 0 } : str_copy(arena, (String){ data, (size_t)sqlite3_column_bytes(statement, column) });
 }
 
-static void vote(Contacts *contacts, Arena *arena, String key, String name)
+static void vote(Contacts *contacts, Arena *arena, String key, String name, double weight)
 {
     NameVotes *votes = strmap_get(contacts->votes, key);
     if (votes == NULL) {
@@ -72,15 +74,15 @@ static void vote(Contacts *contacts, Arena *arena, String key, String name)
     }
     for (size_t i = 0; i < votes->count; i++) {
         if (str_equal(votes->names[i], name)) {
-            votes->counts[i]++;
+            votes->weights[i] += weight;
             return;
         }
     }
     size_t capacity = votes->capacity;
     votes->names = arena_grow(arena, votes->names, &capacity, votes->count, sizeof *votes->names);
-    votes->counts = arena_grow(arena, votes->counts, &votes->capacity, votes->count, sizeof *votes->counts);
+    votes->weights = arena_grow(arena, votes->weights, &votes->capacity, votes->count, sizeof *votes->weights);
     votes->names[votes->count] = name;
-    votes->counts[votes->count++] = 1;
+    votes->weights[votes->count++] = weight;
 }
 
 static String person_root(const Contacts *contacts, String key)
@@ -100,6 +102,36 @@ static void join_people(Contacts *contacts, Arena *arena, String a, String b)
     strmap_put(contacts->people, root_a, parent);
 }
 
+// An account's vote is its number of cards, halved by each month since it last
+// changed, so the account in use outweighs small and abandoned ones.
+static const double SECONDS_PER_MONTH = 30.0 * 24 * 60 * 60;
+
+static int64_t modified_unix(Arena *arena, String path)
+{
+    int64_t newest = 0;
+    String paths[] = { path, str_concat(arena, path, S("-wal")) };
+    for (size_t i = 0; i < 2; i++) {
+        FileInfo info;
+        if (file_info(paths[i], &info, nullptr) == ERR_OK && info.exists && info.mtime_ns > newest) {
+            newest = info.mtime_ns;
+        }
+    }
+    return newest / 1000000000;
+}
+
+static double account_weight(Arena *arena, sqlite3 *db, String path)
+{
+    sqlite3_stmt *statement;
+    double cards = 0;
+    if (sqlite3_prepare_v2(db, "SELECT count(*) FROM ZABCDRECORD", -1, &statement, NULL) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) {
+        cards = (double)sqlite3_column_int64(statement, 0);
+    }
+    sqlite3_finalize(statement);
+    double age = (double)(clock_wall_ns() / 1000000000 - modified_unix(arena, path));
+    return cards * exp2(-(age > 0 ? age : 0) / SECONDS_PER_MONTH);
+}
+
 // add_address_book adds the handles of one database. One that cannot be read
 // adds nothing: names are a nicety, and handles are shown instead.
 static void add_address_book(Contacts *contacts, Arena *arena, String path, size_t book)
@@ -109,13 +141,14 @@ static void add_address_book(Contacts *contacts, Arena *arena, String path, size
         sqlite3_close(db);
         return;
     }
+    double weight = account_weight(arena, db, path);
     sqlite3_stmt *statement;
     if (sqlite3_prepare_v2(db, CONTACT_HANDLES_SQL, sizeof CONTACT_HANDLES_SQL, &statement, NULL) == SQLITE_OK) {
         while (sqlite3_step(statement) == SQLITE_ROW) {
             String name = column_string(arena, statement, 0);
             String key = handle_key(arena, column_string(arena, statement, 1));
             if (name.len > 0 && key.len > 0) {
-                vote(contacts, arena, key, name);
+                vote(contacts, arena, key, name, weight);
             }
             if (key.len > 0) {
                 String card = str_format(arena, "card %zu %lld", book, (long long)sqlite3_column_int64(statement, 2));
@@ -163,7 +196,7 @@ String contacts_name(const Contacts *contacts, Arena *arena, String handle)
     }
     size_t best = 0;
     for (size_t i = 1; i < votes->count; i++) {
-        if (votes->counts[i] > votes->counts[best]) {
+        if (votes->weights[i] > votes->weights[best]) {
             best = i;
         }
     }

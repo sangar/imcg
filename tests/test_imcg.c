@@ -347,6 +347,48 @@ static void write_other_name(Arena *arena, String directory)
     sqlite3_close(db);
 }
 
+static void add_cards(Arena *arena, String directory, int count)
+{
+    sqlite3 *db;
+    must(sqlite3_open(str_cstr(arena, str_format(arena, "%.*s/AddressBook-v22.abcddb", (int)directory.len, directory.data)), &db));
+    for (int i = 0; i < count; i++) {
+        must(sqlite3_exec(db, "INSERT INTO ZABCDRECORD (ZFIRSTNAME) VALUES ('Someone')", NULL, NULL, NULL));
+    }
+    sqlite3_close(db);
+}
+
+static void age_account(Arena *arena, String directory, int64_t days)
+{
+    String path = str_format(arena, "%.*s/AddressBook-v22.abcddb", (int)directory.len, directory.data);
+    must(file_set_mtime(path, clock_wall_ns() - days * 86400 * 1000000000LL, nullptr) == ERR_OK ? SQLITE_OK : SQLITE_ERROR);
+}
+
+static void contact_names_are_weighed(Checks *checks, Arena *arena)
+{
+    const char *const accounts[] = { "out/addressbook-old/Sources/a", "out/addressbook-old/Sources/b",
+                                     "out/addressbook-old/Sources/c" };
+    for (size_t i = 0; i < 3; i++) {
+        write_address_book(arena, S(accounts[i]));
+    }
+    write_other_name(arena, S(accounts[0]));
+    age_account(arena, S(accounts[1]), 365);
+    age_account(arena, S(accounts[2]), 365);
+    Contacts *contacts = contacts_load(arena, S("out/addressbook-old"));
+    check(checks, str_equal(contacts_name(contacts, arena, S("+4700000001")), S("Mamma")),
+          "an account in use outvotes accounts unchanged for a year");
+
+    const char *const sizes[] = { "out/addressbook-big/Sources/a", "out/addressbook-big/Sources/b",
+                                  "out/addressbook-big/Sources/c" };
+    for (size_t i = 0; i < 3; i++) {
+        write_address_book(arena, S(sizes[i]));
+    }
+    write_other_name(arena, S(sizes[0]));
+    add_cards(arena, S(sizes[0]), 3);
+    contacts = contacts_load(arena, S("out/addressbook-big"));
+    check(checks, str_equal(contacts_name(contacts, arena, S("+4700000001")), S("Mamma")),
+          "an account with more cards outvotes two small ones");
+}
+
 static void contact_names_are_found(Checks *checks, Arena *arena)
 {
     write_address_book(arena, S("out/addressbook/Sources/a"));
@@ -526,6 +568,7 @@ int main(void)
     watch_follows_one_chat(&checks, arena);
     command_lines_are_parsed(&checks);
     contact_names_are_found(&checks, arena);
+    contact_names_are_weighed(&checks, arena);
     tui_keys_are_handled(&checks, arena);
     tui_is_drawn(&checks, arena);
     output_is_formatted(&checks, arena);
