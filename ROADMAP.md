@@ -8,7 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-The POC passed on 13 November. Next is [Edited and unsent messages](#worth-doing-soon), then contact names and tapbacks, which the TUI waits on.
+The POC passed on 13 November. Next are contact names and attachment paths, the biggest gaps in what the commands print, then edited and unsent messages and tapbacks, which the TUI waits on.
 
 ## Principles
 
@@ -91,13 +91,13 @@ The bar is [imsg](https://github.com/steipete/imsg): everything it does without 
 
 ### Worth doing soon
 
+- **Contact names** instead of handles, read from the AddressBook database, as imsg does when Contacts access is granted.
+- **Attachments** listed with their path under `~/Library/Messages/Attachments`, as imsg's `history --attachments`.
 - **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
 
 ### Later
 
-- **Contact names** instead of handles, read from the AddressBook database, as imsg does when Contacts access is granted.
 - **Tapbacks** shown on the message they react to, in `history` and as events in `watch`.
-- **Attachments** listed with their path under `~/Library/Messages/Attachments`, as imsg's `history --attachments`.
 - **Send a file** with `send --file`, through the same AppleScript `send` that takes a POSIX file.
 - **Send a tapback.** imsg does it through Automation alone, without private frameworks; check how before planning it.
 - **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
