@@ -6,6 +6,7 @@
 
 #include "../src/chatdb/chatdb.c"
 #include "../src/chatdb/fixture.c"
+#include "../src/send.c"
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
 
@@ -178,6 +179,39 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     chatdb_fixture_close(writer);
 }
 
+static const char ECHO_SCRIPT[] = "on run argv\nreturn (item 1 of argv) & \"|\" & (item 2 of argv)\nend run";
+
+[[nodiscard]] static Error run_with_text(Arena *arena, const char *script, String text, String *output, Err *err)
+{
+    StringList arguments = { 0 };
+    strlist_push(arena, &arguments, S("+4700000001"));
+    strlist_push(arena, &arguments, text);
+    return run_applescript(arena, script, arguments, output, err);
+}
+
+static void sending_passes_text_as_data(Checks *checks, Arena *arena)
+{
+    String hostile = S("-e beep \"quoted\" \\ end tell\nblåbær 👍");
+    StringList arguments = { 0 };
+    strlist_push(arena, &arguments, hostile);
+    strlist_push(arena, &arguments, hostile);
+    String expected = str_join(arena, arguments, S("|"));
+    String output = { 0 };
+    check(checks, run_applescript(arena, ECHO_SCRIPT, arguments, &output, nullptr) == ERR_OK && str_equal(output, expected),
+          "a recipient and text that look like options or AppleScript reach the script unchanged");
+
+    Err err;
+    Error error = run_with_text(arena, "error \"Not authorized to send Apple events\" number -1743", S("x"), &output, &err);
+    check(checks, error == ERR_PLATFORM && strstr(err.msg, "Automation") != NULL,
+          "a refused Automation permission gives the hint");
+
+    error = run_with_text(arena, "error \"no such buddy\"", S("x"), &output, &err);
+    check(checks, error == ERR_PLATFORM && strstr(err.msg, "no such buddy") != NULL, "an AppleScript error is passed on");
+
+    check(checks, message_send(arena, S(""), S("x"), nullptr) == ERR_INVALID_ARGUMENT, "a recipient is required");
+    check(checks, message_send(arena, S("+4700000001"), S(""), nullptr) == ERR_INVALID_ARGUMENT, "a text is required");
+}
+
 int main(void)
 {
     Arena *arena = arena_create(0);
@@ -188,6 +222,7 @@ int main(void)
     history_is_read(&checks, arena);
     unreadable_database_explains_itself(&checks, arena);
     new_messages_are_watched(&checks, arena);
+    sending_passes_text_as_data(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);
     return checks.failed == 0 ? 0 : 1;

@@ -7,6 +7,7 @@
 #include "mc/platform/platform.h"
 
 #include "chatdb/chatdb.c"
+#include "send.c"
 #include "typedstream.c"
 #include "watch_cmd.c"
 
@@ -14,7 +15,8 @@ enum { CHATS_SHOWN = 20, MESSAGES_SHOWN = 50, DATE_LEN = 32 };
 
 static const char USAGE[] = "usage: imcg chats\n"
                             "       imcg history <chat-id>\n"
-                            "       imcg watch\n";
+                            "       imcg watch\n"
+                            "       imcg send <to> <text>\n";
 
 static void format_date(int64_t unix_seconds, char out[DATE_LEN])
 {
@@ -102,14 +104,28 @@ static int print_new_messages(ChatDb *db, Arena *arena)
     }
 }
 
+// send_message needs no chat.db, so it works without Full Disk Access.
+static int send_message(const char *to, const char *text)
+{
+    Arena *arena = arena_create(0);
+    Err err;
+    Error error = message_send(arena, S(to), S(text), &err);
+    arena_destroy(arena);
+    return error == ERR_OK ? 0 : fail(&err);
+}
+
 int main(int argc, char **argv)
 {
     bool chats = argc == 2 && strcmp(argv[1], "chats") == 0;
     bool history = argc == 3 && strcmp(argv[1], "history") == 0;
     bool watch = argc == 2 && strcmp(argv[1], "watch") == 0;
-    if (!chats && !history && !watch) {
+    bool send = argc == 4 && strcmp(argv[1], "send") == 0;
+    if (!chats && !history && !watch && !send) {
         fputs(USAGE, stderr);
         return 2;
+    }
+    if (send) {
+        return send_message(argv[2], argv[3]);
     }
     int64_t chat_id = 0;
     if (history && !parse_chat_id(argv[2], &chat_id)) {
