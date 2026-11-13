@@ -76,7 +76,7 @@ imcg/
    1. [x] **Run the script with data as arguments.** `src/send.c` runs `/usr/bin/osascript -e <script> -- <to> <text>`. The `--` matters: without it a recipient such as `-e …` is read as a second script, which a test with real `osascript` shows.
    2. [x] **Explain a refused Automation permission** (error -1743) with a hint, as for Full Disk Access.
    3. [ ] **Deliver to one phone number and one email handle,** run by you; the first send asks for the Automation permission.
-6. [ ] **`./nob ci`** green under the sanitizers.
+6. [x] **`./nob ci`** green under the sanitizers, with 33 checks and no checker findings, on 13 November.
 
 Done when:
 
