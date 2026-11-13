@@ -30,4 +30,6 @@ static const char CLI_USAGE[] = "usage: imcg chats [--limit <n>] [--json]\n"
 // newline: tab-separated with local times, or with json a JSON object with UTC
 // times. The text form of a message starts with its chat id when with_chat.
 String cli_format_chat(Arena *arena, const Chat *chat, bool json);
-String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat);
+// sender_name is the sender's contact name, empty when unknown; the text form
+// shows it instead of the handle.
+String cli_format_message(Arena *arena, const Message *message, String sender_name, bool json, bool with_chat);

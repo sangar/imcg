@@ -6,6 +6,7 @@
 
 #include "../src/chatdb/chatdb.c"
 #include "../src/chatdb/fixture.c"
+#include "../src/chatdb/contacts.c"
 #include "../src/cli.c"
 #include "../src/send.c"
 #include "../src/typedstream.c"
@@ -105,6 +106,8 @@ static void chats_are_listed(Checks *checks, Arena *arena)
     check(checks, listed && count == 2 && str_equal(chats[0].name, S("+4700000001")),
           "a chat without a display name shows its handle");
     check(checks, listed && count == 2 && str_equal(chats[1].name, S("Hiking")), "a named chat shows its name");
+    check(checks, listed && count == 2 && chats[1].named && !chats[0].named && chats[1].participants.count == 2,
+          "a chat knows whether it is named, and its participants");
     String guid = { 0 };
     check(checks, opened && chatdb_chat_guid(db, arena, S("Hiking"), &guid, nullptr) == ERR_OK &&
                       str_equal(guid, S("iMessage;+;chat42")),
@@ -288,6 +291,48 @@ static void command_lines_are_parsed(Checks *checks)
     check(checks, parse_rejects("send +4700000001"), "send needs a text");
 }
 
+// write_address_book creates an address book like the Contacts app's, holding
+// one person with a local number and an email, and one company card.
+static void write_address_book(Arena *arena, String directory)
+{
+    must(dir_create_all(directory, 0755, nullptr) == ERR_OK ? SQLITE_OK : SQLITE_ERROR);
+    sqlite3 *db;
+    must(sqlite3_open(str_cstr(arena, str_format(arena, "%.*s/AddressBook-v22.abcddb", (int)directory.len, directory.data)), &db));
+    must(sqlite3_exec(db,
+                      "DROP TABLE IF EXISTS ZABCDRECORD; DROP TABLE IF EXISTS ZABCDPHONENUMBER;"
+                      "DROP TABLE IF EXISTS ZABCDEMAILADDRESS;"
+                      "CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME TEXT, ZLASTNAME TEXT, ZORGANIZATION TEXT);"
+                      "CREATE TABLE ZABCDPHONENUMBER (ZOWNER INTEGER, ZFULLNUMBER TEXT);"
+                      "CREATE TABLE ZABCDEMAILADDRESS (ZOWNER INTEGER, ZADDRESS TEXT);"
+                      "INSERT INTO ZABCDRECORD VALUES (1, 'Ola', 'Nordmann', NULL), (2, NULL, NULL, 'Example AS');"
+                      "INSERT INTO ZABCDPHONENUMBER VALUES (1, '000 00 001'), (2, '+47 22 00 00 00');"
+                      "INSERT INTO ZABCDEMAILADDRESS VALUES (1, 'Ola@Example.com');",
+                      NULL, NULL, NULL));
+    sqlite3_close(db);
+}
+
+static void contact_names_are_found(Checks *checks, Arena *arena)
+{
+    write_address_book(arena, S("out/addressbook/Sources/account"));
+    Contacts *contacts = contacts_load(arena, S("out/addressbook"));
+    check(checks, str_equal(contacts_name(contacts, arena, S("+4700000001")), S("Ola Nordmann")),
+          "a number stored without its country code finds the contact");
+    check(checks, str_equal(contacts_name(contacts, arena, S("ola@example.com")), S("Ola Nordmann")),
+          "an email finds the contact whatever its case");
+    check(checks, str_equal(contacts_name(contacts, arena, S("+4722000000")), S("Example AS")),
+          "a company card is named by its organization");
+    check(checks, contacts_name(contacts, arena, S("+4799999999")).len == 0, "an unknown handle has no name");
+
+    String group[] = { S("+4700000001"), S("+4799999999") };
+    Chat unnamed = { .name = S("4a2c0101d4394272"), .participants = { group, 2, 2 } };
+    check(checks, str_equal(contacts_chat_name(contacts, arena, &unnamed), S("Ola Nordmann, +4799999999")),
+          "a chat without a name is named after its participants");
+    Chat named = { .name = S("Hiking"), .named = true, .participants = { group, 2, 2 } };
+    check(checks, str_equal(contacts_chat_name(contacts, arena, &named), S("Hiking")), "a named chat keeps its name");
+    check(checks, contacts_name(contacts_load(arena, S("out/no-addressbook")), arena, S("+4700000001")).len == 0,
+          "a missing address book gives no names");
+}
+
 static void output_is_formatted(Checks *checks, Arena *arena)
 {
     Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_unix = 1700000000 };
@@ -298,18 +343,21 @@ static void output_is_formatted(Checks *checks, Arena *arena)
 
     Message mine = { .id = 9, .chat_id = 2, .sent_unix = 1700000000, .from_me = true, .text = S("a\nb 👍") };
     check(checks,
-          str_equal(cli_format_message(arena, &mine, true, false),
+          str_equal(cli_format_message(arena, &mine, (String){ 0 }, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
-                      "\"text\":\"a\\nb 👍\"}\n")),
+                      "\"sender_name\":null,\"text\":\"a\\nb 👍\"}\n")),
           "a sent message has a null sender and escaped text");
 
     Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
-    check(checks, str_contains(cli_format_message(arena, &received, true, false), S("\"sender\":\"+4700000001\",\"text\":\"\"")),
-          "a received message names its sender, and no text is an empty string");
+    check(checks, str_contains(cli_format_message(arena, &received, S("Ola"), true, false),
+                               S("\"sender\":\"+4700000001\",\"sender_name\":\"Ola\",\"text\":\"\"")),
+          "a received message names its sender and their contact name, and no text is an empty string");
 
-    String line = cli_format_message(arena, &received, false, true);
+    String line = cli_format_message(arena, &received, (String){ 0 }, false, true);
     check(checks, str_starts_with(line, S("2\t")) && str_ends_with(line, S("\t+4700000001\t(no text)\n")),
           "a watched message as text starts with its chat id");
+    check(checks, str_ends_with(cli_format_message(arena, &received, S("Ola"), false, false), S("\tOla\t(no text)\n")),
+          "a message as text shows the contact name instead of the handle");
 }
 
 int main(void)
@@ -325,6 +373,7 @@ int main(void)
     sending_passes_text_as_data(&checks, arena);
     watch_follows_one_chat(&checks, arena);
     command_lines_are_parsed(&checks);
+    contact_names_are_found(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);

@@ -15,6 +15,8 @@ static const char FIXTURE_SCHEMA[] =
     "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, handle_id INTEGER,"
     " date INTEGER, is_from_me INTEGER, associated_message_type INTEGER DEFAULT 0);"
     "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
+    "CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);"
+    "INSERT INTO chat_handle_join VALUES (1, 1), (2, 1), (2, 2);"
     "INSERT INTO handle VALUES (1, '+4700000001'), (2, 'friend@example.com');"
     "INSERT INTO chat VALUES (1, '+4700000001', '', 'iMessage;-;+4700000001'), (2, 'chat42', 'Hiking', 'iMessage;+;chat42');";
 

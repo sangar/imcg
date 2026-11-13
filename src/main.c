@@ -5,6 +5,7 @@
 
 #include "chatdb/chatdb.c"
 #include "cli.c"
+#include "chatdb/contacts.c"
 #include "send.c"
 #include "typedstream.c"
 #include "watch_cmd.c"
@@ -20,7 +21,26 @@ static void print(String line)
     fwrite(line.data, 1, line.len, stdout);
 }
 
-static int print_chats(ChatDb *db, Arena *arena, const Options *options)
+// System Settings panes for the permissions imcg needs.
+static const char FULL_DISK_ACCESS_PANE[] = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+static const char AUTOMATION_PANE[] = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+
+// open_settings shows pane so the missing permission is one click away.
+static void open_settings(Arena *arena, const char *pane)
+{
+    StringList argv = { 0 };
+    strlist_push(arena, &argv, S("/usr/bin/open"));
+    strlist_push(arena, &argv, S(pane));
+    ProcessResult result;
+    (void)process_run_timeout(arena, argv, (String){ 0 }, SEND_TIMEOUT_MS, &result, nullptr);
+}
+
+static String sender_name(const Contacts *contacts, Arena *arena, const Message *message)
+{
+    return message->from_me ? (String){ 0 } : contacts_name(contacts, arena, message->sender);
+}
+
+static int print_chats(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
 {
     Chat *chats;
     size_t count;
@@ -29,12 +49,13 @@ static int print_chats(ChatDb *db, Arena *arena, const Options *options)
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
+        chats[i].name = contacts_chat_name(contacts, arena, &chats[i]);
         print(cli_format_chat(arena, &chats[i], options->json));
     }
     return 0;
 }
 
-static int print_history(ChatDb *db, Arena *arena, const Options *options)
+static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
 {
     Message *messages;
     size_t count;
@@ -43,13 +64,13 @@ static int print_history(ChatDb *db, Arena *arena, const Options *options)
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
-        print(cli_format_message(arena, &messages[i], options->json, false));
+        print(cli_format_message(arena, &messages[i], sender_name(contacts, arena, &messages[i]), options->json, false));
     }
     return 0;
 }
 
 // print_new_messages runs until interrupted.
-static int print_new_messages(ChatDb *db, Arena *arena, const Options *options)
+static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
 {
     MessageWatch watch;
     Err err;
@@ -65,7 +86,8 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Options *options)
             return fail(&err);
         }
         for (size_t i = 0; i < count; i++) {
-            print(cli_format_message(arena, &messages[i], options->json, options->chat_id == 0));
+            print(cli_format_message(arena, &messages[i], sender_name(contacts, arena, &messages[i]), options->json,
+                                     options->chat_id == 0));
         }
         fflush(stdout);
         arena_release(mark);
@@ -96,6 +118,12 @@ static int send_message(const Options *options)
     Err err;
     Error error = recipient_is_handle(options->to) ? message_send(arena, options->to, options->text, &err)
                                                    : send_to_named_chat(arena, options, &err);
+    if (error != ERR_OK && str_contains(S(err.msg), S(AUTOMATION_HINT))) {
+        open_settings(arena, AUTOMATION_PANE);
+    }
+    if (error != ERR_OK && str_contains(S(err.msg), S(FULL_DISK_ACCESS_HINT))) {
+        open_settings(arena, FULL_DISK_ACCESS_PANE);
+    }
     arena_destroy(arena);
     return error == ERR_OK ? 0 : fail(&err);
 }
@@ -114,12 +142,14 @@ int main(int argc, char **argv)
     Arena *arena = arena_create(0);
     ChatDb *db;
     if (chatdb_open(arena, chatdb_default_path(arena), &db, &err) != ERR_OK) {
+        open_settings(arena, FULL_DISK_ACCESS_PANE);
         arena_destroy(arena);
         return fail(&err);
     }
-    int status = options.command == COMMAND_CHATS     ? print_chats(db, arena, &options)
-                 : options.command == COMMAND_HISTORY ? print_history(db, arena, &options)
-                                                      : print_new_messages(db, arena, &options);
+    Contacts *contacts = contacts_load(arena, contacts_default_dir(arena));
+    int status = options.command == COMMAND_CHATS     ? print_chats(db, arena, contacts, &options)
+                 : options.command == COMMAND_HISTORY ? print_history(db, arena, contacts, &options)
+                                                      : print_new_messages(db, arena, contacts, &options);
     chatdb_close(db);
     arena_destroy(arena);
     return status;

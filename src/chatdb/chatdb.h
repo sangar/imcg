@@ -9,10 +9,14 @@
 // ChatDb is Messages' chat.db, opened read-only while Messages.app writes to it.
 typedef struct ChatDb ChatDb;
 
-// Chat is one conversation. A 1:1 chat has no display name, so name is its handle.
+// Chat is one conversation. A chat without a display name, such as a 1:1
+// chat, has its identifier as name and named false; Messages names it after
+// its participants' handles instead.
 typedef struct Chat {
     int64_t id;
     String name;
+    bool named;
+    StringList participants;
     int64_t last_message_unix;
 } Chat;
 

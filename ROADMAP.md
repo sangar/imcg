@@ -8,7 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-The POC passed on 13 November. Next are contact names and attachment paths, the biggest gaps in what the commands print, then edited and unsent messages and tapbacks, which the TUI waits on.
+The POC passed on 13 November. Next are attachment paths, the biggest gap left in what the commands print, then edited and unsent messages and tapbacks, which the TUI waits on.
 
 ## Principles
 
@@ -85,13 +85,16 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 - [x] **JSON output.** `--json` on `chats`, `history` and `watch` prints one object per line, with UTC times in RFC 3339 and a null `sender` for your own messages, as imsg's NDJSON does. Formatting lives in `src/cli.c` and is tested line by line.
 - [x] **Choose how much and which chat.** `--limit` on `chats` and `history` (defaults 20 and 50) and `--chat-id` on `watch`. A limit or id that is not a positive number, or overflows, is an error, not a default.
 
+## Contact names
+
+- [x] **Contact names** instead of handles, done on 13 November. `src/chatdb/contacts.c` reads the Contacts app's `AddressBook-v22.abcddb` files read-only; numbers match on their last 8 digits, since Contacts often leaves out the country code. A chat without a display name is named after its participants, as in Messages. A missing permission opens its System Settings pane.
+
 ## Feature ideas
 
 The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
 
 ### Worth doing soon
 
-- **Contact names** instead of handles, read from the AddressBook database, as imsg does when Contacts access is granted.
 - **Attachments** listed with their path under `~/Library/Messages/Attachments`, as imsg's `history --attachments`.
 - **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
 

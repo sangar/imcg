@@ -129,7 +129,7 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
     return str_builder_finish(&line);
 }
 
-String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat)
+String cli_format_message(Arena *arena, const Message *message, String sender_name, bool json, bool with_chat)
 {
     StringBuilder line = str_builder_create(arena, 256);
     if (json) {
@@ -142,6 +142,12 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
         } else {
             json_append_quoted(&line, message->sender);
         }
+        str_builder_append(&line, S(",\"sender_name\":"));
+        if (sender_name.len > 0) {
+            json_append_quoted(&line, sender_name);
+        } else {
+            str_builder_append(&line, S("null"));
+        }
         str_builder_append(&line, S(",\"text\":"));
         json_append_quoted(&line, message->text);
         str_builder_append(&line, S("}\n"));
@@ -152,7 +158,9 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
     }
     append_date(&line, message->sent_unix, false);
     str_builder_append_char(&line, '\t');
-    str_builder_append(&line, message->from_me ? S("me") : message->sender);
+    str_builder_append(&line, message->from_me            ? S("me")
+                                : sender_name.len > 0 ? sender_name
+                                                      : message->sender);
     str_builder_append_char(&line, '\t');
     str_builder_append(&line, message->text.len > 0 ? message->text : S("(no text)"));
     str_builder_append_char(&line, '\n');
