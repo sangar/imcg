@@ -8,13 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-Nothing is built. The next stage is a proof of concept (POC) that shows the riskiest parts hold, in this order:
-
-1. **Readable message bodies:** decode `attributedBody` in plain C. See [Proof of concept](#proof-of-concept), step 2.
-2. **Reading a live database:** `chats` and `history` against `chat.db` while Messages.app writes to it.
-3. **Following and sending:** `watch` within about a second, and `send` through `osascript`.
-
-Everything under [Feature ideas](#feature-ideas) waits until the POC passes.
+The POC passed on 13 November. Next is [Edited and unsent messages](#worth-doing-soon), then contact names and tapbacks, which the TUI waits on.
 
 ## Principles
 
@@ -25,13 +19,13 @@ Everything under [Feature ideas](#feature-ideas) waits until the POC passes.
 
 ## Where we are
 
-All four commands are built. `chats`, `history` and `watch` work against a fixture database and `send` against real `osascript`, but none has yet been run against Messages.app.
+All four commands work against Messages.app, checked by hand on 13 November. `send` also takes a chat's name, as Messages shows it, and sends to that chat by its guid from `chat.db`.
 
 `watch` was planned on libmc's `watch.h`, but FSEvents reports a file's change only when its writer closes it, and SQLite, like Messages.app, keeps `chat.db-wal` open. A test caught it: events arrived only by luck, left over from creating the fixture. `watch` polls instead, which costs one indexed query every 250 ms.
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | All four commands, JSON | 13 November 2026 | 56 checks, green |
+| imcg | POC passed, JSON, send by chat name | 13 November 2026 | 59 checks, green |
 
 ## Proof of concept
 
@@ -70,12 +64,12 @@ imcg/
    3. [x] **Hide reaction rows** with `associated_message_type = 0`.
    4. [x] **Test against a real SQLite fixture** written by `src/chatdb/fixture.c`, no stubs.
    5. [x] **Explain a failed open** with the Full Disk Access hint, seen on a shell without it.
-   6. [ ] **Check 100 real messages by hand.** Run `imcg chats` and `imcg history <id>` from a terminal with Full Disk Access and compare with Messages.app. Only you can do this; nothing from it is committed.
-4. [x] **`watch`.** Done on 13 November. `src/watch_cmd.c` reads the messages above the last seen ROWID every 250 ms and prints them with their chat id. Tested against a fixture with a writer that stays open; not yet run against Messages.app.
-5. [ ] **`send`.** Built on 13 November; delivery is checked by hand, since it cannot be tested automatically.
+   6. [x] **Check 100 real messages by hand.** Matched Messages.app on 13 November. Run `imcg chats` and `imcg history <id>` from a terminal with Full Disk Access and compare with Messages.app. Only you can do this; nothing from it is committed.
+4. [x] **`watch`.** Done on 13 November, and seen printing an incoming message within a second. `src/watch_cmd.c` reads the messages above the last seen ROWID every 250 ms and prints them with their chat id. Tested against a fixture with a writer that stays open; not yet run against Messages.app.
+5. [x] **`send`.** Built on 13 November; delivery is checked by hand, since it cannot be tested automatically.
    1. [x] **Run the script with data as arguments.** `src/send.c` runs `/usr/bin/osascript -e <script> -- <to> <text>`. The `--` matters: without it a recipient such as `-e …` is read as a second script, which a test with real `osascript` shows.
    2. [x] **Explain a refused Automation permission** (error -1743) with a hint, as for Full Disk Access.
-   3. [ ] **Deliver to one phone number and one email handle,** run by you; the first send asks for the Automation permission.
+   3. [x] **Deliver to one phone number and one email handle,** done on 13 November; run by you; the first send asks for the Automation permission.
 6. [x] **`./nob ci`** green under the sanitizers, with 33 checks and no checker findings, on 13 November.
 
 Done when:
