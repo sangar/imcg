@@ -41,14 +41,31 @@ static int print_chats(ChatDb *db, Arena *arena, const Contacts *contacts, const
     Chat *chats;
     size_t count;
     Err err;
-    if (chatdb_chats(db, arena, options->limit, &chats, &count, &err) != ERR_OK) {
+    if (contacts_chats(db, contacts, arena, options->limit, &chats, &count, &err) != ERR_OK) {
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
-        chats[i].name = contacts_chat_name(contacts, arena, &chats[i]);
         print(cli_format_chat(arena, &chats[i], options->json));
     }
     return 0;
+}
+
+// find_chat is the chat, merged as `chats` lists it, that chat_id belongs to.
+// An id no chat has stands alone, so history and watch still try it.
+[[nodiscard]] static Error find_chat(ChatDb *db, Arena *arena, const Contacts *contacts, int64_t chat_id, Chat *chat,
+                                     Err *err)
+{
+    Chat *chats;
+    size_t count;
+    Error error = contacts_chats(db, contacts, arena, CHATDB_ALL, &chats, &count, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    const Chat *found = contacts_chat_with_id(chats, count, chat_id);
+    int64_t *alone = arena_push(arena, sizeof *alone);
+    *alone = chat_id;
+    *chat = found != nullptr ? *found : (Chat){ .id = chat_id, .ids = alone, .id_count = 1 };
+    return ERR_OK;
 }
 
 static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
@@ -56,7 +73,9 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
     Message *messages;
     size_t count;
     Err err;
-    if (chatdb_history(db, arena, options->chat_id, options->limit, &messages, &count, &err) != ERR_OK) {
+    Chat chat;
+    if (find_chat(db, arena, contacts, options->chat_id, &chat, &err) != ERR_OK ||
+        chatdb_history(db, arena, chat.ids, chat.id_count, options->limit, &messages, &count, &err) != ERR_OK) {
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
@@ -71,7 +90,12 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
 {
     MessageWatch watch;
     Err err;
-    if (message_watch_open(db, options->chat_id, &watch, &err) != ERR_OK) {
+    Chat *chats;
+    size_t chat_count;
+    Chat chat = { 0 };
+    if (contacts_chats(db, contacts, arena, CHATDB_ALL, &chats, &chat_count, &err) != ERR_OK ||
+        (options->chat_id != 0 && find_chat(db, arena, contacts, options->chat_id, &chat, &err) != ERR_OK) ||
+        message_watch_open(db, chat.ids, chat.id_count, &watch, &err) != ERR_OK) {
         return fail(&err);
     }
     for (;;) {
@@ -83,6 +107,8 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
             return fail(&err);
         }
         for (size_t i = 0; i < count; i++) {
+            const Chat *merged = contacts_chat_with_id(chats, chat_count, messages[i].chat_id);
+            messages[i].chat_id = merged != nullptr ? merged->id : messages[i].chat_id;
             contacts_name_people(contacts, arena, &messages[i]);
             print(cli_format_message(arena, &messages[i], options->json, options->chat_id == 0));
         }

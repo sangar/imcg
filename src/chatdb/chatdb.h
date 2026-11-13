@@ -9,15 +9,21 @@
 // ChatDb is Messages' chat.db, opened read-only while Messages.app writes to it.
 typedef struct ChatDb ChatDb;
 
+// CHATDB_ALL as a limit lists every chat.
+static const size_t CHATDB_ALL = SIZE_MAX;
+
 // Chat is one conversation. A chat without a display name, such as a 1:1
 // chat, has its identifier as name and named false; Messages names it after
-// its participants' handles instead.
+// its participants' handles instead. ids are the chat.db chats it is made of:
+// its own id, and more once contacts_merge_chats joins a person's chats.
 typedef struct Chat {
     int64_t id;
     String name;
     bool named;
     StringList participants;
     String guid;
+    int64_t *ids;
+    size_t id_count;
     int64_t last_message_unix;
 } Chat;
 
@@ -56,6 +62,8 @@ typedef struct Message {
     bool removed;
 } Message;
 
+bool chat_ids_contain(const int64_t *ids, size_t count, int64_t id);
+
 // chatdb_default_path is ~/Library/Messages/chat.db, in arena.
 String chatdb_default_path(Arena *arena);
 
@@ -71,9 +79,10 @@ void chatdb_close(ChatDb *db);
 // its guid in arena. No such chat gives ERR_NOT_FOUND.
 [[nodiscard]] Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err *err);
 
-// chatdb_history lists the latest limit messages of chat_id, oldest first, in arena.
-[[nodiscard]] Error chatdb_history(ChatDb *db, Arena *arena, int64_t chat_id, size_t limit, Message **messages,
-                                   size_t *count, Err *err);
+// chatdb_history lists the latest limit messages of the chats with chat_ids,
+// oldest first, in arena.
+[[nodiscard]] Error chatdb_history(ChatDb *db, Arena *arena, const int64_t *chat_ids, size_t id_count, size_t limit,
+                                   Message **messages, size_t *count, Err *err);
 
 // chatdb_last_message_id is the highest message ROWID, 0 for none.
 [[nodiscard]] Error chatdb_last_message_id(ChatDb *db, int64_t *id, Err *err);

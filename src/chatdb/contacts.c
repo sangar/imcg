@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "mc/container/strmap.h"
 #include "mc/platform/platform.h"
@@ -16,8 +17,11 @@ typedef struct NameVotes {
     size_t capacity;
 } NameVotes;
 
+// people joins the handles found on one card, and the cards that share a
+// handle, into one person: each key maps to a String key nearer its root.
 struct Contacts {
     StrMap *votes;
+    StrMap *people;
 };
 
 static const char ADDRESS_BOOK_FILE[] = "AddressBook-v22.abcddb";
@@ -25,11 +29,11 @@ static const char ADDRESS_BOOK_FILE[] = "AddressBook-v22.abcddb";
 // The record's name, or its organization for a company card, for each phone and email.
 static const char CONTACT_HANDLES_SQL[] =
     "SELECT COALESCE(NULLIF(TRIM(COALESCE(r.ZFIRSTNAME, '') || ' ' || COALESCE(r.ZLASTNAME, '')), ''),"
-    " r.ZORGANIZATION), p.ZFULLNUMBER"
+    " r.ZORGANIZATION), p.ZFULLNUMBER, r.Z_PK"
     " FROM ZABCDPHONENUMBER p JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER"
     " UNION ALL"
     " SELECT COALESCE(NULLIF(TRIM(COALESCE(r.ZFIRSTNAME, '') || ' ' || COALESCE(r.ZLASTNAME, '')), ''),"
-    " r.ZORGANIZATION), e.ZADDRESS"
+    " r.ZORGANIZATION), e.ZADDRESS, r.Z_PK"
     " FROM ZABCDEMAILADDRESS e JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER";
 
 // Contacts often store a number without its country code ("912 34 567") while
@@ -79,9 +83,26 @@ static void vote(Contacts *contacts, Arena *arena, String key, String name)
     votes->counts[votes->count++] = 1;
 }
 
+static String person_root(const Contacts *contacts, String key)
+{
+    for (String *parent; (parent = strmap_get(contacts->people, key)) != NULL && !str_equal(*parent, key);) {
+        key = *parent;
+    }
+    return key;
+}
+
+static void join_people(Contacts *contacts, Arena *arena, String a, String b)
+{
+    String root_a = person_root(contacts, a);
+    String root_b = person_root(contacts, b);
+    String *parent = arena_push(arena, sizeof *parent);
+    *parent = root_b;
+    strmap_put(contacts->people, root_a, parent);
+}
+
 // add_address_book adds the handles of one database. One that cannot be read
 // adds nothing: names are a nicety, and handles are shown instead.
-static void add_address_book(Contacts *contacts, Arena *arena, String path)
+static void add_address_book(Contacts *contacts, Arena *arena, String path, size_t book)
 {
     sqlite3 *db;
     if (sqlite3_open_v2(str_cstr(arena, path), &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
@@ -95,6 +116,10 @@ static void add_address_book(Contacts *contacts, Arena *arena, String path)
             String key = handle_key(arena, column_string(arena, statement, 1));
             if (name.len > 0 && key.len > 0) {
                 vote(contacts, arena, key, name);
+            }
+            if (key.len > 0) {
+                String card = str_format(arena, "card %zu %lld", book, (long long)sqlite3_column_int64(statement, 2));
+                join_people(contacts, arena, key, card);
             }
         }
     }
@@ -117,13 +142,14 @@ Contacts *contacts_load(Arena *arena, String directory)
 {
     Contacts *contacts = arena_push(arena, sizeof *contacts);
     contacts->votes = strmap_create(arena, 256);
-    add_address_book(contacts, arena, join_path(arena, directory, S(ADDRESS_BOOK_FILE)));
+    contacts->people = strmap_create(arena, 256);
+    add_address_book(contacts, arena, join_path(arena, directory, S(ADDRESS_BOOK_FILE)), 0);
     String sources = join_path(arena, directory, S("Sources"));
     StringList accounts = { 0 };
     if (dir_list(arena, sources, &accounts, nullptr) == ERR_OK) {
         for (size_t i = 0; i < accounts.count; i++) {
             String account = join_path(arena, sources, accounts.items[i]);
-            add_address_book(contacts, arena, join_path(arena, account, S(ADDRESS_BOOK_FILE)));
+            add_address_book(contacts, arena, join_path(arena, account, S(ADDRESS_BOOK_FILE)), i + 1);
         }
     }
     return contacts;
@@ -165,4 +191,66 @@ void contacts_name_people(const Contacts *contacts, Arena *arena, Message *messa
     for (size_t i = 0; i < message->reaction_count; i++) {
         message->reactions[i].sender_name = contacts_name(contacts, arena, message->reactions[i].sender);
     }
+}
+
+// person_of is what a 1:1 chat's handle is merged by: its person when a card
+// has it, otherwise the handle itself, so iMessage and SMS chats with one
+// number still join.
+static String person_of(const Contacts *contacts, Arena *arena, String handle)
+{
+    return person_root(contacts, handle_key(arena, handle));
+}
+
+void contacts_merge_chats(const Contacts *contacts, Arena *arena, Chat *chats, size_t *count)
+{
+    String *people = arena_push(arena, (*count + 1) * sizeof *people);
+    size_t kept = 0;
+    for (size_t i = 0; i < *count; i++) {
+        Chat chat = chats[i];
+        bool one_to_one = !chat.named && chat.participants.count == 1;
+        String person = one_to_one ? person_of(contacts, arena, chat.participants.items[0]) : (String){ 0 };
+        size_t into = kept;
+        for (size_t j = 0; j < kept && person.len > 0; j++) {
+            if (str_equal(people[j], person)) {
+                into = j;
+            }
+        }
+        if (into == kept) {
+            people[kept] = person;
+            chats[kept++] = chat;
+            continue;
+        }
+        Chat *newer = &chats[into];
+        int64_t *ids = arena_push(arena, (newer->id_count + chat.id_count) * sizeof *ids);
+        memcpy(ids, newer->ids, newer->id_count * sizeof *ids);
+        memcpy(ids + newer->id_count, chat.ids, chat.id_count * sizeof *ids);
+        newer->ids = ids;
+        newer->id_count += chat.id_count;
+    }
+    *count = kept;
+}
+
+const Chat *contacts_chat_with_id(const Chat *chats, size_t count, int64_t id)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (chat_ids_contain(chats[i].ids, chats[i].id_count, id)) {
+            return &chats[i];
+        }
+    }
+    return nullptr;
+}
+
+Error contacts_chats(ChatDb *db, const Contacts *contacts, Arena *arena, size_t limit, Chat **chats, size_t *count,
+                     Err *err)
+{
+    Error error = chatdb_chats(db, arena, CHATDB_ALL, chats, count, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    contacts_merge_chats(contacts, arena, *chats, count);
+    for (size_t i = 0; i < *count; i++) {
+        (*chats)[i].name = contacts_chat_name(contacts, arena, &(*chats)[i]);
+    }
+    *count = *count < limit ? *count : limit;
+    return ERR_OK;
 }

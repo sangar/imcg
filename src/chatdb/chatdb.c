@@ -55,7 +55,7 @@ static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "�
     " LEFT JOIN message t ON m.associated_message_type != 0 AND t.guid =" TARGET_GUID
 
 static const char HISTORY_SQL[] =
-    MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id = ?"
+    MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id IN (SELECT value FROM json_each(?))"
                    " ORDER BY m.date DESC, m.ROWID DESC LIMIT ?";
 static const char MESSAGES_AFTER_SQL[] =
     MESSAGE_SELECT " WHERE (m.associated_message_type IN (0, 2000, 2001, 2002, 2003, 2004, 2005, 2006,"
@@ -178,6 +178,11 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
     if (status != SQLITE_DONE) {
         return sqlite_error(db, err, "cannot list chats");
     }
+    for (size_t i = 0; i < n; i++) {
+        items[i].ids = arena_push(arena, sizeof *items[i].ids);
+        items[i].ids[0] = items[i].id;
+        items[i].id_count = 1;
+    }
     *chats = items;
     *count = n;
     return ERR_OK;
@@ -283,15 +288,38 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
     return ERR_OK;
 }
 
-Error chatdb_history(ChatDb *db, Arena *arena, int64_t chat_id, size_t limit, Message **messages, size_t *count,
-                     Err *err)
+bool chat_ids_contain(const int64_t *ids, size_t count, int64_t id)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (ids[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// id_array is ids as a JSON array, for json_each.
+static String id_array(Arena *arena, const int64_t *ids, size_t count)
+{
+    StringBuilder array = str_builder_create(arena, 64);
+    str_builder_append_char(&array, '[');
+    for (size_t i = 0; i < count; i++) {
+        str_builder_append_format(&array, i == 0 ? "%lld" : ",%lld", (long long)ids[i]);
+    }
+    str_builder_append_char(&array, ']');
+    return str_builder_finish(&array);
+}
+
+Error chatdb_history(ChatDb *db, Arena *arena, const int64_t *chat_ids, size_t id_count, size_t limit,
+                     Message **messages, size_t *count, Err *err)
 {
     sqlite3_stmt *statement;
     Error error = prepare(db, HISTORY_SQL, sizeof HISTORY_SQL, &statement, err);
     if (error != ERR_OK) {
         return error;
     }
-    sqlite3_bind_int64(statement, 1, chat_id);
+    String ids = id_array(arena, chat_ids, id_count);
+    sqlite3_bind_text(statement, 1, ids.data, (int)ids.len, SQLITE_STATIC);
     sqlite3_bind_int64(statement, 2, (sqlite3_int64)limit);
     error = read_messages(db, arena, statement, messages, count, err);
     if (error != ERR_OK) {

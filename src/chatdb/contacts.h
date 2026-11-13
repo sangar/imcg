@@ -26,3 +26,16 @@ String contacts_chat_name(const Contacts *contacts, Arena *arena, const Chat *ch
 
 // contacts_name_people fills in the sender names of message and its tapbacks.
 void contacts_name_people(const Contacts *contacts, Arena *arena, Message *message);
+
+// contacts_merge_chats joins 1:1 chats with the same person, such as their
+// number over iMessage and SMS and their email, into the newest of them, as
+// Messages shows them. chats are newest first; named and group chats stay apart.
+void contacts_merge_chats(const Contacts *contacts, Arena *arena, Chat *chats, size_t *count);
+
+// contacts_chat_with_id is the chat among chats made of chat.db chat id, or nullptr.
+const Chat *contacts_chat_with_id(const Chat *chats, size_t count, int64_t id);
+
+// contacts_chats lists up to limit chats, latest first, as Messages shows them:
+// a person's chats merged and every chat named.
+[[nodiscard]] Error contacts_chats(ChatDb *db, const Contacts *contacts, Arena *arena, size_t limit, Chat **chats,
+                                   size_t *count, Err *err);

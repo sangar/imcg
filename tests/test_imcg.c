@@ -131,7 +131,7 @@ static void history_is_read(Checks *checks, Arena *arena)
     Message *messages = NULL;
     size_t count = 0;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK;
-    bool read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    bool read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 2, "reactions are left out of the history");
     check(checks, read && count == 2 && messages[0].id == 1 && messages[1].id == 2, "the oldest message comes first");
     check(checks, read && count == 2 && str_equal(messages[0].text, S("Hi")), "the text column is used");
@@ -141,17 +141,17 @@ static void history_is_read(Checks *checks, Arena *arena)
           "a received message names its sender");
     check(checks, read && count == 2 && messages[1].from_me && messages[1].sender.len == 0, "a sent message is mine");
 
-    read = opened && chatdb_history(db, arena, 1, 1, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 1 && messages[0].id == 2, "the limit keeps the latest messages");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Still there?", .handle = 1, .seconds = 400 });
-    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 3 && str_equal(messages[2].text, S("Still there?")),
           "a message written while the database is open is read");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 1, .text = "\xEF\xBF\xBC", .handle = 1, .seconds = 500,
                                                  .attachment = "~/Library/Messages/Attachments/ab/photo.heic" });
-    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
     String expected = str_concat(arena, env_home(arena), S("/Library/Messages/Attachments/ab/photo.heic"));
     check(checks, read && count == 4 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("❤️")) &&
                       str_equal(messages[0].reactions[0].sender, S("+4700000001")),
@@ -165,7 +165,7 @@ static void history_is_read(Checks *checks, Arena *arena)
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 9, .chat = 1, .handle = 2, .seconds = 800, .reaction = 2006,
                                                  .reacts_to = 1, .emoji = "🎉" });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 10, .chat = 1, .handle = 1, .seconds = 900, .reaction = 3000, .reacts_to = 1 });
-    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 6 && messages[4].edited && !messages[4].unsent, "an edited message is marked");
     check(checks, read && count == 6 && messages[5].unsent, "an unsent message is marked");
     check(checks, read && count == 6 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("🎉")) &&
@@ -193,7 +193,7 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     ChatDb *db;
     MessageWatch watch;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
-                  message_watch_open(db, 0, &watch, nullptr) == ERR_OK;
+                  message_watch_open(db, nullptr, 0, &watch, nullptr) == ERR_OK;
     check(checks, opened && watch.last_id == 4, "watching starts after the newest message");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 2, .text = "New", .handle = 2, .seconds = 500 });
@@ -260,7 +260,7 @@ static void watch_follows_one_chat(Checks *checks, Arena *arena)
     ChatDb *db;
     MessageWatch watch;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
-                  message_watch_open(db, 2, &watch, nullptr) == ERR_OK;
+                  message_watch_open(db, (int64_t[]){ 2 }, 1, &watch, nullptr) == ERR_OK;
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Elsewhere", .handle = 1, .seconds = 500 });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 2, .text = "Here", .handle = 2, .seconds = 501 });
     Message *messages = NULL;
@@ -361,6 +361,26 @@ static void contact_names_are_found(Checks *checks, Arena *arena)
     check(checks, str_equal(contacts_name(contacts, arena, S("+4722000000")), S("Example AS")),
           "a company card is named by its organization");
     check(checks, contacts_name(contacts, arena, S("+4799999999")).len == 0, "an unknown handle has no name");
+
+    String number[] = { S("+4700000001") };
+    String email[] = { S("ola@example.com") };
+    String stranger[] = { S("+4799999999") };
+    int64_t ids[] = { 1, 2, 3, 4, 5, 6 };
+    Chat chats[] = {
+        { .id = 1, .ids = &ids[0], .id_count = 1, .participants = { email, 1, 1 } },
+        { .id = 2, .ids = &ids[1], .id_count = 1, .participants = { stranger, 1, 1 } },
+        { .id = 3, .ids = &ids[2], .id_count = 1, .participants = { number, 1, 1 } },
+        { .id = 4, .ids = &ids[3], .id_count = 1, .named = true, .participants = { number, 1, 1 } },
+        { .id = 5, .ids = &ids[4], .id_count = 1, .participants = { number, 1, 1 } },
+        { .id = 6, .ids = &ids[5], .id_count = 1, .participants = { stranger, 1, 1 } },
+    };
+    size_t chat_count = 6;
+    contacts_merge_chats(contacts, arena, chats, &chat_count);
+    check(checks, chat_count == 3 && chats[0].id == 1 && chats[0].id_count == 3 && chats[0].ids[1] == 3 && chats[0].ids[2] == 5,
+          "a person's chats by number and email merge into the newest");
+    check(checks, chat_count == 3 && chats[1].id == 2 && chats[1].id_count == 2, "chats with one unknown number merge");
+    check(checks, chat_count == 3 && chats[2].id == 4 && chats[2].id_count == 1, "a named chat stays apart");
+    check(checks, contacts_chat_with_id(chats, chat_count, 5) == &chats[0], "a merged chat is found by any of its ids");
 
     String group[] = { S("+4700000001"), S("+4799999999") };
     Chat unnamed = { .name = S("4a2c0101d4394272"), .participants = { group, 2, 2 } };

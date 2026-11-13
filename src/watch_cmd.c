@@ -2,9 +2,9 @@
 
 enum { MESSAGES_PER_READ = 100 };
 
-Error message_watch_open(ChatDb *db, int64_t chat_id, MessageWatch *watch, Err *err)
+Error message_watch_open(ChatDb *db, const int64_t *chat_ids, size_t id_count, MessageWatch *watch, Err *err)
 {
-    *watch = (MessageWatch){ .db = db, .chat_id = chat_id };
+    *watch = (MessageWatch){ .db = db, .chat_ids = chat_ids, .id_count = id_count };
     return chatdb_last_message_id(db, &watch->last_id, err);
 }
 
@@ -17,7 +17,7 @@ Error message_watch_next(MessageWatch *watch, Arena *arena, Message **messages, 
     watch->last_id = (*messages)[*count - 1].id;
     size_t kept = 0;
     for (size_t i = 0; i < *count; i++) {
-        if (watch->chat_id == 0 || (*messages)[i].chat_id == watch->chat_id) {
+        if (watch->id_count == 0 || chat_ids_contain(watch->chat_ids, watch->id_count, (*messages)[i].chat_id)) {
             (*messages)[kept++] = (*messages)[i];
         }
     }

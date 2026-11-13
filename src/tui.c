@@ -237,7 +237,8 @@ typedef struct View {
         return ERR_OK;
     }
     tui->unread[tui->selected] = false;
-    Error error = chatdb_history(view->db, view->messages_arena, tui->chats[tui->selected].id, MESSAGE_LIMIT,
+    const Chat *chat = &tui->chats[tui->selected];
+    Error error = chatdb_history(view->db, view->messages_arena, chat->ids, chat->id_count, MESSAGE_LIMIT,
                                  &tui->messages, &tui->message_count, err);
     for (size_t i = 0; i < tui->message_count; i++) {
         contacts_name_people(view->contacts, view->messages_arena, &tui->messages[i]);
@@ -253,7 +254,7 @@ typedef struct View {
     Arena *arena = arena_create(0);
     Chat *chats;
     size_t count;
-    Error error = chatdb_chats(view->db, arena, CHAT_LIMIT, &chats, &count, err);
+    Error error = contacts_chats(view->db, view->contacts, arena, CHAT_LIMIT, &chats, &count, err);
     if (error != ERR_OK) {
         arena_destroy(arena);
         return error;
@@ -262,14 +263,13 @@ typedef struct View {
     bool *unread = arena_push(arena, (count + 1) * sizeof *unread);
     size_t selected = 0;
     for (size_t i = 0; i < count; i++) {
-        chats[i].name = contacts_chat_name(view->contacts, arena, &chats[i]);
         for (size_t j = 0; j < tui->chat_count; j++) {
             if (tui->chats[j].id == chats[i].id) {
                 unread[i] = tui->unread[j];
             }
         }
         for (size_t j = 0; j < newly_count; j++) {
-            unread[i] = unread[i] || newly_unread[j] == chats[i].id;
+            unread[i] = unread[i] || chat_ids_contain(chats[i].ids, chats[i].id_count, newly_unread[j]);
         }
         if (chats[i].id == selected_id) {
             selected = i;
@@ -371,11 +371,12 @@ static TuiAction read_events(View *view)
         arena_destroy(arena);
         return error;
     }
-    int64_t open_id = view->tui.chat_count > 0 ? view->tui.chats[view->tui.selected].id : 0;
+    const Chat *open = view->tui.chat_count > 0 ? &view->tui.chats[view->tui.selected] : nullptr;
     int64_t *others = arena_push(arena, count * sizeof *others);
     size_t other_count = 0;
     for (size_t i = 0; i < count; i++) {
-        if (messages[i].chat_id != open_id && !messages[i].from_me) {
+        bool in_open = open != nullptr && chat_ids_contain(open->ids, open->id_count, messages[i].chat_id);
+        if (!in_open && !messages[i].from_me) {
             others[other_count++] = messages[i].chat_id;
         }
     }
@@ -390,7 +391,7 @@ static TuiAction read_events(View *view)
 [[nodiscard]] static Error run_view(View *view, Screen *screen, Err *err)
 {
     MessageWatch watch;
-    Error error = message_watch_open(view->db, 0, &watch, err);
+    Error error = message_watch_open(view->db, nullptr, 0, &watch, err);
     if (error != ERR_OK) {
         return error;
     }
