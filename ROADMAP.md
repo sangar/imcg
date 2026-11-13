@@ -8,7 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-The POC passed on 13 November. Next are attachment paths, the biggest gap left in what the commands print, then edited and unsent messages and tapbacks, which the TUI waits on.
+The POC passed on 13 November. Next are edited and unsent messages, then tapbacks, which the TUI waits on.
 
 ## Principles
 
@@ -89,13 +89,16 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 - [x] **Contact names** instead of handles, done on 13 November. `src/chatdb/contacts.c` reads the Contacts app's `AddressBook-v22.abcddb` files read-only; numbers match on their last 8 digits, since Contacts often leaves out the country code. A chat without a display name is named after its participants, as in Messages. A missing permission opens its System Settings pane.
 
+## Attachments
+
+- [x] **Attachments** listed with their full path after the text in `history` and `watch`, and as `attachments` in JSON, done on 13 November. The U+FFFC placeholder Messages puts in the text is left out.
+
 ## Feature ideas
 
 The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
 
 ### Worth doing soon
 
-- **Attachments** listed with their path under `~/Library/Messages/Attachments`, as imsg's `history --attachments`.
 - **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
 
 ### Later

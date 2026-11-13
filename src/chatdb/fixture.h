@@ -10,7 +10,8 @@
 typedef struct ChatDbFixture ChatDbFixture;
 
 // FixtureMessage is one message row. A NULL text leaves the column NULL; reaction
-// is associated_message_type, 0 for an ordinary message.
+// is associated_message_type, 0 for an ordinary message; attachment is a
+// filename, as chat.db keeps it, or NULL for none.
 typedef struct FixtureMessage {
     int64_t id;
     int64_t chat;
@@ -20,6 +21,7 @@ typedef struct FixtureMessage {
     int64_t seconds;
     bool from_me;
     int reaction;
+    const char *attachment;
 } FixtureMessage;
 
 // chatdb_fixture_open creates path in WAL mode with handles 1 and 2, the

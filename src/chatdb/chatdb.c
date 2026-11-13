@@ -29,7 +29,9 @@ static const char CHAT_GUID_SQL[] = "SELECT guid FROM chat WHERE display_name = 
 
 // Reactions (tapbacks) are rows of their own with associated_message_type set.
 #define MESSAGE_SELECT                                                                                         \
-    "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody"          \
+    "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody,"         \
+    " (SELECT group_concat(a.filename, char(10)) FROM message_attachment_join maj"                            \
+    "  JOIN attachment a ON a.ROWID = maj.attachment_id WHERE maj.message_id = m.ROWID)"                      \
     " FROM message m"                                                                                          \
     " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"                                                  \
     " LEFT JOIN handle h ON h.ROWID = m.handle_id"                                                             \
@@ -57,19 +59,31 @@ static String column_blob(sqlite3_stmt *statement, int column)
     return (String){ data, (size_t)sqlite3_column_bytes(statement, column) };
 }
 
+// Messages puts U+FFFC OBJECT REPLACEMENT CHARACTER in the text where each attachment sits.
+static const char ATTACHMENT_MARK[] = "\xEF\xBF\xBC";
+
+// attachment_paths expands the "~/Library/..." filenames chat.db keeps.
+static StringList attachment_paths(Arena *arena, String home, String filenames)
+{
+    StringList paths = strlist_from_lines(arena, filenames);
+    for (size_t i = 0; i < paths.count; i++) {
+        if (str_starts_with(paths.items[i], S("~/"))) {
+            paths.items[i] = str_concat(arena, home, str_slice(paths.items[i], 1, paths.items[i].len));
+        }
+    }
+    return paths;
+}
+
 // message_text prefers the text column; newer messages leave it empty and keep
 // the body in attributedBody. A body that does not decode reads as no text.
 static String message_text(Arena *arena, sqlite3_stmt *statement)
 {
     String text = column_text(arena, statement, 5);
-    if (text.len > 0) {
-        return text;
-    }
     String decoded;
-    if (typedstream_text(column_blob(statement, 6), &decoded, nullptr) != ERR_OK) {
-        return (String){ 0 };
+    if (text.len == 0 && typedstream_text(column_blob(statement, 6), &decoded, nullptr) == ERR_OK) {
+        text = decoded;
     }
-    return str_copy(arena, decoded);
+    return str_trim(str_replace_all(arena, text, S(ATTACHMENT_MARK), S("")));
 }
 
 [[nodiscard]] static Error sqlite_error(ChatDb *db, Err *err, const char *what)
@@ -172,6 +186,7 @@ Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err 
 [[nodiscard]] static Error read_messages(ChatDb *db, Arena *arena, sqlite3_stmt *statement, Message **messages,
                                          size_t *count, Err *err)
 {
+    String home = env_home(arena);
     Message *items = NULL;
     size_t capacity = 0;
     size_t n = 0;
@@ -186,6 +201,7 @@ Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err 
             .from_me = from_me,
             .sender = from_me ? (String){ 0 } : column_text(arena, statement, 4),
             .text = message_text(arena, statement),
+            .attachments = attachment_paths(arena, home, column_text(arena, statement, 7)),
         };
     }
     sqlite3_finalize(statement);

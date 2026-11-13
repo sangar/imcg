@@ -22,6 +22,7 @@ typedef struct Chat {
 
 // Message is one message, without reactions. sender is empty when from_me.
 // text is empty for a message with no text, such as a lone attachment.
+// attachments are the full paths of its files under ~/Library/Messages/Attachments.
 typedef struct Message {
     int64_t id;
     int64_t chat_id;
@@ -29,6 +30,7 @@ typedef struct Message {
     bool from_me;
     String sender;
     String text;
+    StringList attachments;
 } Message;
 
 // chatdb_default_path is ~/Library/Messages/chat.db, in arena.

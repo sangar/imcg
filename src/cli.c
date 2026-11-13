@@ -150,7 +150,12 @@ String cli_format_message(Arena *arena, const Message *message, String sender_na
         }
         str_builder_append(&line, S(",\"text\":"));
         json_append_quoted(&line, message->text);
-        str_builder_append(&line, S("}\n"));
+        str_builder_append(&line, S(",\"attachments\":["));
+        for (size_t i = 0; i < message->attachments.count; i++) {
+            str_builder_append(&line, i == 0 ? S("") : S(","));
+            json_append_quoted(&line, message->attachments.items[i]);
+        }
+        str_builder_append(&line, S("]}\n"));
         return str_builder_finish(&line);
     }
     if (with_chat) {
@@ -162,7 +167,12 @@ String cli_format_message(Arena *arena, const Message *message, String sender_na
                                 : sender_name.len > 0 ? sender_name
                                                       : message->sender);
     str_builder_append_char(&line, '\t');
-    str_builder_append(&line, message->text.len > 0 ? message->text : S("(no text)"));
+    StringList parts = { 0 };
+    if (message->text.len > 0) {
+        strlist_push(arena, &parts, message->text);
+    }
+    strlist_push_all(arena, &parts, message->attachments);
+    str_builder_append(&line, parts.count > 0 ? str_join(arena, parts, S(" ")) : S("(no text)"));
     str_builder_append_char(&line, '\n');
     return str_builder_finish(&line);
 }

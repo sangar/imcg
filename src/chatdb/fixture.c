@@ -15,6 +15,8 @@ static const char FIXTURE_SCHEMA[] =
     "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, handle_id INTEGER,"
     " date INTEGER, is_from_me INTEGER, associated_message_type INTEGER DEFAULT 0);"
     "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
+    "CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT);"
+    "CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);"
     "CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);"
     "INSERT INTO chat_handle_join VALUES (1, 1), (2, 1), (2, 2);"
     "INSERT INTO handle VALUES (1, '+4700000001'), (2, 'friend@example.com');"
@@ -60,6 +62,18 @@ void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
     sqlite3_bind_int64(statement, 2, message.id);
     must(sqlite3_step(statement));
     must(sqlite3_finalize(statement));
+
+    if (message.attachment != NULL) {
+        must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO attachment (filename) VALUES (?)", -1, &statement, NULL));
+        sqlite3_bind_text(statement, 1, message.attachment, -1, SQLITE_STATIC);
+        must(sqlite3_step(statement));
+        must(sqlite3_finalize(statement));
+        must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO message_attachment_join VALUES (?, last_insert_rowid())",
+                                -1, &statement, NULL));
+        sqlite3_bind_int64(statement, 1, message.id);
+        must(sqlite3_step(statement));
+        must(sqlite3_finalize(statement));
+    }
 }
 
 void chatdb_fixture_close(ChatDbFixture *fixture)

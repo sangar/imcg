@@ -147,6 +147,14 @@ static void history_is_read(Checks *checks, Arena *arena)
     read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 3 && str_equal(messages[2].text, S("Still there?")),
           "a message written while the database is open is read");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 1, .text = "\xEF\xBF\xBC", .handle = 1, .seconds = 500,
+                                                 .attachment = "~/Library/Messages/Attachments/ab/photo.heic" });
+    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    String expected = str_concat(arena, env_home(arena), S("/Library/Messages/Attachments/ab/photo.heic"));
+    check(checks, read && count == 4 && messages[3].attachments.count == 1 &&
+                      str_equal(messages[3].attachments.items[0], expected) && messages[3].text.len == 0,
+          "an attachment has its full path, and its placeholder is left out of the text");
     if (opened) {
         chatdb_close(db);
     }
@@ -345,7 +353,7 @@ static void output_is_formatted(Checks *checks, Arena *arena)
     check(checks,
           str_equal(cli_format_message(arena, &mine, (String){ 0 }, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
-                      "\"sender_name\":null,\"text\":\"a\\nb 👍\"}\n")),
+                      "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[]}\n")),
           "a sent message has a null sender and escaped text");
 
     Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
@@ -358,6 +366,14 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           "a watched message as text starts with its chat id");
     check(checks, str_ends_with(cli_format_message(arena, &received, S("Ola"), false, false), S("\tOla\t(no text)\n")),
           "a message as text shows the contact name instead of the handle");
+
+    String photo[] = { S("/a/photo.heic") };
+    Message with_photo = { .id = 11, .chat_id = 2, .text = S("Look"), .attachments = { photo, 1, 1 } };
+    check(checks, str_ends_with(cli_format_message(arena, &with_photo, (String){ 0 }, false, false), S("\tLook /a/photo.heic\n")),
+          "a message as text ends with its attachment paths");
+    check(checks, str_contains(cli_format_message(arena, &with_photo, (String){ 0 }, true, false),
+                               S("\"attachments\":[\"/a/photo.heic\"]")),
+          "a message as JSON lists its attachment paths");
 }
 
 int main(void)
