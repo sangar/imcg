@@ -1,0 +1,160 @@
+#include "cli.h"
+
+#include <string.h>
+#include <time.h>
+
+#include "mc/encoding/json.h"
+
+enum { CHATS_DEFAULT_LIMIT = 20, HISTORY_DEFAULT_LIMIT = 50, DATE_LEN = 32 };
+
+static bool parse_positive(const char *arg, int64_t *value)
+{
+    return str_parse_i64(S(arg), value) && *value > 0;
+}
+
+[[nodiscard]] static Error parse_number_flag(int argc, char **argv, int *i, int64_t *value, Err *err)
+{
+    const char *flag = argv[*i];
+    if (*i + 1 >= argc) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "%s needs a number", flag);
+    }
+    *i += 1;
+    if (!parse_positive(argv[*i], value)) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "%s must be a positive number, not '%s'", flag, argv[*i]);
+    }
+    return ERR_OK;
+}
+
+[[nodiscard]] static Error parse_command(const char *name, Options *options, Err *err)
+{
+    static const struct {
+        const char *name;
+        Command command;
+        size_t limit;
+    } COMMANDS[] = {
+        { "chats", COMMAND_CHATS, CHATS_DEFAULT_LIMIT },
+        { "history", COMMAND_HISTORY, HISTORY_DEFAULT_LIMIT },
+        { "watch", COMMAND_WATCH, 0 },
+        { "send", COMMAND_SEND, 0 },
+    };
+    for (size_t i = 0; i < sizeof COMMANDS / sizeof *COMMANDS; i++) {
+        if (strcmp(name, COMMANDS[i].name) == 0) {
+            *options = (Options){ .command = COMMANDS[i].command, .limit = COMMANDS[i].limit };
+            return ERR_OK;
+        }
+    }
+    return err_set(err, ERR_INVALID_ARGUMENT, "unknown command '%s'", name);
+}
+
+Error cli_parse(int argc, char **argv, Options *options, Err *err)
+{
+    if (argc < 2) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "a command is needed");
+    }
+    Error error = parse_command(argv[1], options, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    if (options->command == COMMAND_SEND) {
+        if (argc != 4) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text");
+        }
+        options->to = S(argv[2]);
+        options->text = S(argv[3]);
+        return ERR_OK;
+    }
+    bool takes_limit = options->command != COMMAND_WATCH;
+    bool takes_chat_flag = options->command == COMMAND_WATCH;
+    size_t positionals = 0;
+    for (int i = 2; i < argc; i++) {
+        const char *arg = argv[i];
+        int64_t value = 0;
+        if (strcmp(arg, "--json") == 0) {
+            options->json = true;
+        } else if (takes_limit && strcmp(arg, "--limit") == 0) {
+            error = parse_number_flag(argc, argv, &i, &value, err);
+            options->limit = (size_t)value;
+        } else if (takes_chat_flag && strcmp(arg, "--chat-id") == 0) {
+            error = parse_number_flag(argc, argv, &i, &value, err);
+            options->chat_id = value;
+        } else if (options->command == COMMAND_HISTORY && arg[0] != '-' && positionals == 0) {
+            positionals++;
+            if (!parse_positive(arg, &options->chat_id)) {
+                return err_set(err, ERR_INVALID_ARGUMENT, "chat id must be a number from `imcg chats`, not '%s'", arg);
+            }
+        } else {
+            return err_set(err, ERR_INVALID_ARGUMENT, "unexpected '%s'", arg);
+        }
+        if (error != ERR_OK) {
+            return error;
+        }
+    }
+    if (options->command == COMMAND_HISTORY && positionals == 0) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "history needs a chat id from `imcg chats`");
+    }
+    return ERR_OK;
+}
+
+static void append_date(StringBuilder *builder, int64_t unix_seconds, bool utc)
+{
+    time_t seconds = (time_t)unix_seconds;
+    struct tm parts;
+    char date[DATE_LEN];
+    if (utc) {
+        gmtime_r(&seconds, &parts);
+        strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", &parts);
+    } else {
+        localtime_r(&seconds, &parts);
+        strftime(date, sizeof date, "%Y-%m-%d %H:%M", &parts);
+    }
+    str_builder_append(builder, S(date));
+}
+
+String cli_format_chat(Arena *arena, const Chat *chat, bool json)
+{
+    StringBuilder line = str_builder_create(arena, 128);
+    if (json) {
+        str_builder_append_format(&line, "{\"id\":%lld,\"name\":", (long long)chat->id);
+        json_append_quoted(&line, chat->name);
+        str_builder_append(&line, S(",\"last_message_at\":\""));
+        append_date(&line, chat->last_message_unix, true);
+        str_builder_append(&line, S("\"}\n"));
+    } else {
+        str_builder_append_format(&line, "%lld\t", (long long)chat->id);
+        append_date(&line, chat->last_message_unix, false);
+        str_builder_append_char(&line, '\t');
+        str_builder_append(&line, chat->name);
+        str_builder_append_char(&line, '\n');
+    }
+    return str_builder_finish(&line);
+}
+
+String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat)
+{
+    StringBuilder line = str_builder_create(arena, 256);
+    if (json) {
+        str_builder_append_format(&line, "{\"id\":%lld,\"chat_id\":%lld,\"sent_at\":\"", (long long)message->id,
+                                  (long long)message->chat_id);
+        append_date(&line, message->sent_unix, true);
+        str_builder_append_format(&line, "\",\"from_me\":%s,\"sender\":", message->from_me ? "true" : "false");
+        if (message->from_me) {
+            str_builder_append(&line, S("null"));
+        } else {
+            json_append_quoted(&line, message->sender);
+        }
+        str_builder_append(&line, S(",\"text\":"));
+        json_append_quoted(&line, message->text);
+        str_builder_append(&line, S("}\n"));
+        return str_builder_finish(&line);
+    }
+    if (with_chat) {
+        str_builder_append_format(&line, "%lld\t", (long long)message->chat_id);
+    }
+    append_date(&line, message->sent_unix, false);
+    str_builder_append_char(&line, '\t');
+    str_builder_append(&line, message->from_me ? S("me") : message->sender);
+    str_builder_append_char(&line, '\t');
+    str_builder_append(&line, message->text.len > 0 ? message->text : S("(no text)"));
+    str_builder_append_char(&line, '\n');
+    return str_builder_finish(&line);
+}

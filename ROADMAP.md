@@ -31,7 +31,7 @@ All four commands are built. `chats`, `history` and `watch` work against a fixtu
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | All four commands | 13 November 2026 | 33 checks, green |
+| imcg | All four commands, JSON | 13 November 2026 | 56 checks, green |
 
 ## Proof of concept
 
@@ -84,14 +84,19 @@ Done when:
 - `watch` prints an incoming message within a second.
 - `send` delivers to one phone number and one email handle.
 
+## Output for scripts
+
+Done on 13 November, ahead of the POC sign-off, because it is the most useful thing imsg has that imcg did not.
+
+- [x] **JSON output.** `--json` on `chats`, `history` and `watch` prints one object per line, with UTC times in RFC 3339 and a null `sender` for your own messages, as imsg's NDJSON does. Formatting lives in `src/cli.c` and is tested line by line.
+- [x] **Choose how much and which chat.** `--limit` on `chats` and `history` (defaults 20 and 50) and `--chat-id` on `watch`. A limit or id that is not a positive number, or overflows, is an error, not a default.
+
 ## Feature ideas
 
 The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
 
 ### Worth doing soon
 
-- **JSON output** (`--json`) on `chats`, `history` and `watch`, one object per line, so scripts and agents can use it, as imsg has.
-- **Choose how much and which chat:** `--limit` on `chats` and `history` instead of the fixed 20 and 50, and `--chat-id` on `watch` to follow one chat, as imsg has.
 - **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
 
 ### Later

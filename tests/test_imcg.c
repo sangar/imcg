@@ -6,6 +6,7 @@
 
 #include "../src/chatdb/chatdb.c"
 #include "../src/chatdb/fixture.c"
+#include "../src/cli.c"
 #include "../src/send.c"
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
@@ -159,7 +160,7 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     ChatDb *db;
     MessageWatch watch;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
-                  message_watch_open(db, &watch, nullptr) == ERR_OK;
+                  message_watch_open(db, 0, &watch, nullptr) == ERR_OK;
     check(checks, opened && watch.last_id == 4, "watching starts after the newest message");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 2, .text = "New", .handle = 2, .seconds = 500 });
@@ -212,6 +213,95 @@ static void sending_passes_text_as_data(Checks *checks, Arena *arena)
     check(checks, message_send(arena, S("+4700000001"), S(""), nullptr) == ERR_INVALID_ARGUMENT, "a text is required");
 }
 
+static void watch_follows_one_chat(Checks *checks, Arena *arena)
+{
+    const char *path = "out/watch_chat.db";
+    ChatDbFixture *writer = open_fixture(arena, path);
+    ChatDb *db;
+    MessageWatch watch;
+    bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
+                  message_watch_open(db, 2, &watch, nullptr) == ERR_OK;
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Elsewhere", .handle = 1, .seconds = 500 });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 2, .text = "Here", .handle = 2, .seconds = 501 });
+    Message *messages = NULL;
+    size_t count = 0;
+    bool read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 6, "watching one chat leaves out the others");
+    if (opened) {
+        chatdb_close(db);
+    }
+    chatdb_fixture_close(writer);
+}
+
+[[nodiscard]] static Error parse(const char *line, Options *options)
+{
+    char buffer[256];
+    snprintf(buffer, sizeof buffer, "%s", line);
+    char *argv[16] = { "imcg" };
+    int argc = 1;
+    for (char *word = strtok(buffer, " "); word != NULL && argc < 16; word = strtok(NULL, " ")) {
+        argv[argc++] = word;
+    }
+    return cli_parse(argc, argv, options, nullptr);
+}
+
+static bool parse_rejects(const char *line)
+{
+    Options options;
+    return parse(line, &options) == ERR_INVALID_ARGUMENT;
+}
+
+static void command_lines_are_parsed(Checks *checks)
+{
+    Options o;
+    check(checks, parse("chats", &o) == ERR_OK && o.command == COMMAND_CHATS && o.limit == 20 && !o.json,
+          "chats shows 20 chats as text by default");
+    check(checks, parse("chats --limit 5 --json", &o) == ERR_OK && o.limit == 5 && o.json, "chats takes --limit and --json");
+    check(checks, parse("history 42", &o) == ERR_OK && o.chat_id == 42 && o.limit == 50, "history shows 50 by default");
+    check(checks, parse("history --json 42 --limit 3", &o) == ERR_OK && o.chat_id == 42 && o.limit == 3 && o.json,
+          "history takes its flags around the chat id");
+    check(checks, parse("watch", &o) == ERR_OK && o.command == COMMAND_WATCH && o.chat_id == 0, "watch follows every chat");
+    check(checks, parse("watch --chat-id 7 --json", &o) == ERR_OK && o.chat_id == 7 && o.json, "watch takes --chat-id");
+    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && str_equal(o.text, S("--json")),
+          "send takes its text verbatim, even when it looks like a flag");
+
+    check(checks, parse_rejects(""), "a command is required");
+    check(checks, parse_rejects("chat"), "an unknown command is rejected");
+    check(checks, parse_rejects("history"), "history needs a chat id");
+    check(checks, parse_rejects("history abc"), "a chat id must be a number");
+    check(checks, parse_rejects("history 1 2"), "history takes one chat id");
+    check(checks, parse_rejects("chats --limit 0"), "a limit must be positive");
+    check(checks, parse_rejects("chats --limit"), "--limit needs a value");
+    check(checks, parse_rejects("chats --limit 99999999999999999999"), "a limit that overflows is rejected");
+    check(checks, parse_rejects("chats --chat-id 1"), "chats does not take --chat-id");
+    check(checks, parse_rejects("watch --limit 3"), "watch does not take --limit");
+    check(checks, parse_rejects("send +4700000001"), "send needs a text");
+}
+
+static void output_is_formatted(Checks *checks, Arena *arena)
+{
+    Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_unix = 1700000000 };
+    check(checks,
+          str_equal(cli_format_chat(arena, &chat, true),
+                    S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"last_message_at\":\"2023-11-14T22:13:20Z\"}\n")),
+          "a chat is one JSON object per line, with a UTC time");
+
+    Message mine = { .id = 9, .chat_id = 2, .sent_unix = 1700000000, .from_me = true, .text = S("a\nb 👍") };
+    check(checks,
+          str_equal(cli_format_message(arena, &mine, true, false),
+                    S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
+                      "\"text\":\"a\\nb 👍\"}\n")),
+          "a sent message has a null sender and escaped text");
+
+    Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
+    check(checks, str_contains(cli_format_message(arena, &received, true, false), S("\"sender\":\"+4700000001\",\"text\":\"\"")),
+          "a received message names its sender, and no text is an empty string");
+
+    String line = cli_format_message(arena, &received, false, true);
+    check(checks, str_starts_with(line, S("2\t")) && str_ends_with(line, S("\t+4700000001\t(no text)\n")),
+          "a watched message as text starts with its chat id");
+}
+
 int main(void)
 {
     Arena *arena = arena_create(0);
@@ -223,6 +313,9 @@ int main(void)
     unreadable_database_explains_itself(&checks, arena);
     new_messages_are_watched(&checks, arena);
     sending_passes_text_as_data(&checks, arena);
+    watch_follows_one_chat(&checks, arena);
+    command_lines_are_parsed(&checks);
+    output_is_formatted(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);
     return checks.failed == 0 ? 0 : 1;
