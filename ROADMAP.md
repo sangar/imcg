@@ -25,11 +25,11 @@ Everything under [Feature ideas](#feature-ideas) waits until the POC passes.
 
 ## Where we are
 
-The build skeleton exists: `./nob ci` builds an empty `imcg` against libmc.
+The build skeleton and the typedstream decoder exist; `imcg` itself does nothing yet.
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | Skeleton | 13 November 2026 | Empty, green |
+| imcg | Decoder | 13 November 2026 | 11 checks, green |
 
 ## Proof of concept
 
@@ -61,7 +61,7 @@ imcg/
 - **Names:** a 1:1 chat has an empty `display_name`, so it shows the handle. Contact names wait; see [Later](#later).
 
 1. [x] **Skeleton.** `tools/build.c` with `build`, `test`, `check`, `ci`, `install` and `uninstall`, adapted from the dns project's, and libmc pinned at `91d7b0b`. `./nob ci` green on an empty `main` on 13 November.
-2. [ ] **Typedstream decoder.** Newer messages have an empty `text` column and keep the body in `attributedBody`, an `NSArchiver` typedstream. Write it test-first against blobs from synthetic messages sent to yourself, covering æ, ø, å, an emoji, and a body long enough to need the multi-byte length form. [crabstep](https://docs.rs/crabstep), the Rust decoder behind imessage-exporter, is the reference. If this fails, the POC stops here.
+2. [x] **Typedstream decoder.** `src/typedstream.c` pulls out the first string, checking the header, every length and UTF-8; done on 13 November. Fixtures are synthetic bodies archived with `NSArchiver` by `tools/typedstream_fixtures.m`, covering æ, ø, å, an emoji and 1-, 2- and 4-byte lengths. Still unproven against bodies Messages wrote; the 100-message check in step 3 settles that.
 3. [ ] **`chats` and `history`.**
    1. [ ] **Pin SQLite** after a `c-libraries` decision report: the amalgamation as source, or the `libsqlite3` macOS ships.
    2. [ ] **Read while Messages.app writes.** Open read-only in WAL mode and run queries while messages arrive.
