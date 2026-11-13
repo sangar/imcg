@@ -1,0 +1,66 @@
+#include "fixture.h"
+
+#include <assert.h>
+#include <sqlite3.h>
+#include <stdio.h>
+
+struct ChatDbFixture {
+    sqlite3 *handle;
+};
+
+static const char FIXTURE_SCHEMA[] =
+    "PRAGMA journal_mode = WAL;"
+    "CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);"
+    "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, display_name TEXT);"
+    "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, handle_id INTEGER,"
+    " date INTEGER, is_from_me INTEGER, associated_message_type INTEGER DEFAULT 0);"
+    "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
+    "INSERT INTO handle VALUES (1, '+4700000001'), (2, 'friend@example.com');"
+    "INSERT INTO chat VALUES (1, '+4700000001', ''), (2, 'chat42', 'Hiking');";
+
+static void must(int status)
+{
+    assert(status == SQLITE_OK || status == SQLITE_DONE);
+}
+
+ChatDbFixture *chatdb_fixture_open(Arena *arena, const char *path)
+{
+    char wal[1024];
+    snprintf(wal, sizeof wal, "%s-wal", path);
+    remove(path);
+    remove(wal);
+    ChatDbFixture *fixture = arena_push(arena, sizeof *fixture);
+    must(sqlite3_open(path, &fixture->handle));
+    must(sqlite3_exec(fixture->handle, FIXTURE_SCHEMA, NULL, NULL, NULL));
+    return fixture;
+}
+
+void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
+{
+    sqlite3_stmt *statement;
+    must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO message VALUES (?, ?, ?, ?, ?, ?, ?)", -1, &statement, NULL));
+    sqlite3_bind_int64(statement, 1, message.id);
+    if (message.text != NULL) {
+        sqlite3_bind_text(statement, 2, message.text, -1, SQLITE_STATIC);
+    }
+    if (message.body.len > 0) {
+        sqlite3_bind_blob(statement, 3, message.body.data, (int)message.body.len, SQLITE_STATIC);
+    }
+    sqlite3_bind_int64(statement, 4, message.handle);
+    sqlite3_bind_int64(statement, 5, message.seconds * NANOSECONDS_PER_SECOND);
+    sqlite3_bind_int(statement, 6, message.from_me ? 1 : 0);
+    sqlite3_bind_int(statement, 7, message.reaction);
+    must(sqlite3_step(statement));
+    must(sqlite3_finalize(statement));
+
+    must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO chat_message_join VALUES (?, ?)", -1, &statement, NULL));
+    sqlite3_bind_int64(statement, 1, message.chat);
+    sqlite3_bind_int64(statement, 2, message.id);
+    must(sqlite3_step(statement));
+    must(sqlite3_finalize(statement));
+}
+
+void chatdb_fixture_close(ChatDbFixture *fixture)
+{
+    sqlite3_close(fixture->handle);
+}

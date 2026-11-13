@@ -43,7 +43,15 @@ static const char *const WARNING_FLAGS[] = {
 static const char *const DEBUG_FLAGS[] = { "-g", "-O0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                            "-fno-omit-frame-pointer" };
 static const char *const RELEASE_FLAGS[] = { "-g", "-O2" };
-static const char *const INCLUDE_FLAGS[] = { "-Ideps/libmc/include", "-Isrc" };
+// SQLite's header is a system header to the project, so its warnings do not
+// fail the build.
+static const char *const INCLUDE_FLAGS[] = { "-Ideps/libmc/include", "-Isrc", "-isystem", "deps/sqlite" };
+// SQLite is compiled apart from the program, once per build mode. Each
+// connection is used by one thread at a time, so it needs no mutexes of its own.
+static const char *const SQLITE_FLAGS[] = {
+    "-O2", "-w", "-DSQLITE_THREADSAFE=2", "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0",
+    "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED",
+};
 
 static void command_push(Command *command, const char *item)
 {
@@ -478,9 +486,31 @@ static void build_libmc(bool release)
     run_or_die(&command);
 }
 
+// build_sqlite compiles deps/sqlite/sqlite3.c into object, unless object is newer.
+static void build_sqlite(bool release, const char *object)
+{
+    if (mtime_of(object) > mtime_of("deps/sqlite/sqlite3.c")) {
+        return;
+    }
+    mkdir_p(release ? "out/release" : "out/debug");
+    Command command = { 0 };
+    command_push(&command, host_compiler());
+    command_push_many(&command, SQLITE_FLAGS, sizeof SQLITE_FLAGS / sizeof *SQLITE_FLAGS);
+    if (!release) {
+        command_push(&command, "-fsanitize=address,undefined");
+    }
+    command_push(&command, "-c");
+    command_push(&command, "deps/sqlite/sqlite3.c");
+    command_push(&command, "-o");
+    command_push(&command, object);
+    run_or_die(&command);
+}
+
 static void link_program(bool release, const char *main_source, const char *binary)
 {
+    const char *sqlite = release ? "out/release/sqlite3.o" : "out/debug/sqlite3.o";
     build_libmc(release);
+    build_sqlite(release, sqlite);
     Command command = { 0 };
     command_push(&command, host_compiler());
     command_push_many(&command, WARNING_FLAGS, sizeof WARNING_FLAGS / sizeof *WARNING_FLAGS);
@@ -491,6 +521,7 @@ static void link_program(bool release, const char *main_source, const char *bina
     }
     command_push_many(&command, INCLUDE_FLAGS, sizeof INCLUDE_FLAGS / sizeof *INCLUDE_FLAGS);
     command_push(&command, main_source);
+    command_push(&command, sqlite);
     command_push(&command, release ? "deps/libmc/out/release/libmc.a" : "deps/libmc/out/debug/libmc.a");
     command_push(&command, "-lpthread");
     command_push(&command, "-lm");

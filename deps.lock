@@ -1,2 +1,4 @@
 # name version url hash
 libmc 91d7b0b https://github.com/sangar/libmc/archive/91d7b0bb72c870597139152b0ff85b66f06ea96e.tar.gz sha256:b28a549ff4b8e3eaec82ac192088e1ed626a37bfc789f5322a1ba1cf3820f2d2
+# sqlite: the amalgamation in sqlite.org's autoconf tarball, whose SHA3-256 sqlite.org publishes; the build compiles only sqlite3.c.
+sqlite 3.54.1 https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz sha256:e993226c60677666d83315a41aec4b2e8ce8f1ec46b7c1d04ce3e817cb73c69f

@@ -4,6 +4,8 @@
 #include "mc/core/base.h"
 #include "mc/platform/platform.h"
 
+#include "../src/chatdb/chatdb.c"
+#include "../src/chatdb/fixture.c"
 #include "../src/typedstream.c"
 
 typedef struct Checks {
@@ -71,12 +73,92 @@ static void bad_blobs_are_rejected(Checks *checks, Arena *arena)
     check(checks, rejects((String){ invalid, blob.len }), "a body that is not UTF-8 is rejected");
 }
 
+// open_fixture creates a chat.db in out/ holding two chats, a reaction and a
+// body only in attributedBody. The writer stays open, as Messages.app does.
+static ChatDbFixture *open_fixture(Arena *arena, const char *path)
+{
+    ChatDbFixture *fixture = chatdb_fixture_open(arena, path);
+    String body = read_fixture(arena, "norwegian", "");
+    chatdb_fixture_add(fixture, (FixtureMessage){ .id = 1, .chat = 1, .text = "Hi", .handle = 1, .seconds = 100 });
+    chatdb_fixture_add(fixture,
+                       (FixtureMessage){ .id = 2, .chat = 1, .body = body, .handle = 1, .seconds = 200, .from_me = true });
+    chatdb_fixture_add(fixture, (FixtureMessage){
+                                    .id = 3, .chat = 1, .text = "Loved “Hi”", .handle = 1, .seconds = 300, .reaction = 2000 });
+    chatdb_fixture_add(fixture, (FixtureMessage){ .id = 4, .chat = 2, .text = "", .body = body, .handle = 2, .seconds = 50 });
+    return fixture;
+}
+
+static void chats_are_listed(Checks *checks, Arena *arena)
+{
+    const char *path = "out/chats.db";
+    ChatDbFixture *writer = open_fixture(arena, path);
+    ChatDb *db;
+    Chat *chats = NULL;
+    size_t count = 0;
+    bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK;
+    bool listed = opened && chatdb_chats(db, arena, 10, &chats, &count, nullptr) == ERR_OK;
+    check(checks, listed && count == 2, "every chat with messages is listed");
+    check(checks, listed && count == 2 && chats[0].id == 1 && chats[1].id == 2, "the latest chat comes first");
+    check(checks, listed && count == 2 && str_equal(chats[0].name, S("+4700000001")),
+          "a chat without a display name shows its handle");
+    check(checks, listed && count == 2 && str_equal(chats[1].name, S("Hiking")), "a named chat shows its name");
+    check(checks, listed && count == 2 && chats[0].last_message_unix == APPLE_EPOCH_UNIX + 300,
+          "the last message date is in Unix seconds");
+    if (opened) {
+        chatdb_close(db);
+    }
+    chatdb_fixture_close(writer);
+}
+
+static void history_is_read(Checks *checks, Arena *arena)
+{
+    const char *path = "out/history.db";
+    ChatDbFixture *writer = open_fixture(arena, path);
+    ChatDb *db;
+    Message *messages = NULL;
+    size_t count = 0;
+    bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK;
+    bool read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 2, "reactions are left out of the history");
+    check(checks, read && count == 2 && messages[0].id == 1 && messages[1].id == 2, "the oldest message comes first");
+    check(checks, read && count == 2 && str_equal(messages[0].text, S("Hi")), "the text column is used");
+    check(checks, read && count == 2 && str_equal(messages[1].text, S("Blåbærsyltetøy på Ærø")),
+          "an empty text column falls back to attributedBody");
+    check(checks, read && count == 2 && str_equal(messages[0].sender, S("+4700000001")) && !messages[0].from_me,
+          "a received message names its sender");
+    check(checks, read && count == 2 && messages[1].from_me && messages[1].sender.len == 0, "a sent message is mine");
+
+    read = opened && chatdb_history(db, arena, 1, 1, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 2, "the limit keeps the latest messages");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Still there?", .handle = 1, .seconds = 400 });
+    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 3 && str_equal(messages[2].text, S("Still there?")),
+          "a message written while the database is open is read");
+    if (opened) {
+        chatdb_close(db);
+    }
+    chatdb_fixture_close(writer);
+}
+
+static void unreadable_database_explains_itself(Checks *checks, Arena *arena)
+{
+    ChatDb *db;
+    Err err;
+    Error error = chatdb_open(arena, S("out/missing.db"), &db, &err);
+    check(checks, error == ERR_PLATFORM && strstr(err.msg, "Full Disk Access") != NULL,
+          "a database that cannot be read gives the Full Disk Access hint");
+}
+
 int main(void)
 {
     Arena *arena = arena_create(0);
     Checks checks = { 0 };
     bodies_are_decoded(&checks, arena);
     bad_blobs_are_rejected(&checks, arena);
+    chats_are_listed(&checks, arena);
+    history_is_read(&checks, arena);
+    unreadable_database_explains_itself(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);
     return checks.failed == 0 ? 0 : 1;

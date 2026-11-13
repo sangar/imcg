@@ -25,11 +25,11 @@ Everything under [Feature ideas](#feature-ideas) waits until the POC passes.
 
 ## Where we are
 
-The build skeleton and the typedstream decoder exist; `imcg` itself does nothing yet.
+`imcg chats` and `imcg history` work against a fixture database; they have not yet been run against a real `chat.db`.
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | Decoder | 13 November 2026 | 11 checks, green |
+| imcg | `chats`, `history` | 13 November 2026 | 25 checks, green |
 
 ## Proof of concept
 
@@ -46,7 +46,7 @@ Now. This proves the four risky assumptions with the smallest CLI that exercises
 imcg/
 ├── src/
 │   ├── main.c            the one translation unit, argv dispatch
-│   ├── chatdb.c/.h       SQLite wrapper, the only file including sqlite3.h
+│   ├── chatdb/           SQLite wrapper and test fixture writer, the only place including sqlite3.h
 │   ├── typedstream.c/.h  attributedBody decoder
 │   ├── watch_cmd.c       watch.h events, then rows above the last ROWID
 │   └── send.c            spawns /usr/bin/osascript through libmc's process API
@@ -57,17 +57,18 @@ imcg/
 ```
 
 - **Target:** `macos-aarch64` only, since Messages.app exists only on macOS. The README says so.
-- **Dates:** `message.date` is nanoseconds since 2001-01-01, converted once in `chatdb.c`.
+- **Dates:** `message.date` is nanoseconds since 2001-01-01, converted once in `src/chatdb/chatdb.c`.
 - **Names:** a 1:1 chat has an empty `display_name`, so it shows the handle. Contact names wait; see [Later](#later).
 
 1. [x] **Skeleton.** `tools/build.c` with `build`, `test`, `check`, `ci`, `install` and `uninstall`, adapted from the dns project's, and libmc pinned at `91d7b0b`. `./nob ci` green on an empty `main` on 13 November.
 2. [x] **Typedstream decoder.** `src/typedstream.c` pulls out the first string, checking the header, every length and UTF-8; done on 13 November. Fixtures are synthetic bodies archived with `NSArchiver` by `tools/typedstream_fixtures.m`, covering æ, ø, å, an emoji and 1-, 2- and 4-byte lengths. Still unproven against bodies Messages wrote; the 100-message check in step 3 settles that.
-3. [ ] **`chats` and `history`.**
-   1. [ ] **Pin SQLite** after a `c-libraries` decision report: the amalgamation as source, or the `libsqlite3` macOS ships.
-   2. [ ] **Read while Messages.app writes.** Open read-only in WAL mode and run queries while messages arrive.
-   3. [ ] **Hide reaction rows.** Tapbacks are their own rows with `associated_message_type` not 0; filter them out until [tapbacks](#later) are shown properly.
-   4. [ ] **Test against a real SQLite fixture** built with the needed tables, no stubs.
-   5. [ ] **Explain a failed open.** Print the Full Disk Access hint.
+3. [x] **`chats` and `history`.** Done on 13 November, except the check against real messages.
+   1. [x] **Pin SQLite.** The contract rules out the `libsqlite3` macOS ships, so the 3.54.1 amalgamation is pinned as source, as gasamedia and qr do, and compiled once per build mode.
+   2. [x] **Read while Messages.app writes.** `src/chatdb/chatdb.c` opens read-only; a test reads rows a still-open writer left in the WAL.
+   3. [x] **Hide reaction rows** with `associated_message_type = 0`.
+   4. [x] **Test against a real SQLite fixture** written by `src/chatdb/fixture.c`, no stubs.
+   5. [x] **Explain a failed open** with the Full Disk Access hint, seen on a shell without it.
+   6. [ ] **Check 100 real messages by hand.** Run `imcg chats` and `imcg history <id>` from a terminal with Full Disk Access and compare with Messages.app. Only you can do this; nothing from it is committed.
 4. [ ] **`watch`.** Watch `~/Library/Messages` with libmc's `watch.h`, debounce with `debounce.h` (writes land in `chat.db-wal`), then query rows above the last seen ROWID.
 5. [ ] **`send`.** Checked by hand, since it cannot be tested automatically. The first send triggers the Automation permission prompt for Messages.app; a refusal prints a hint, as for Full Disk Access.
 6. [ ] **`./nob ci`** green under the sanitizers.

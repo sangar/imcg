@@ -1,0 +1,42 @@
+#pragma once
+
+#include <stdint.h>
+
+#include "mc/core/arena.h"
+#include "mc/core/error.h"
+#include "mc/text/str.h"
+
+// ChatDb is Messages' chat.db, opened read-only while Messages.app writes to it.
+typedef struct ChatDb ChatDb;
+
+// Chat is one conversation. A 1:1 chat has no display name, so name is its handle.
+typedef struct Chat {
+    int64_t id;
+    String name;
+    int64_t last_message_unix;
+} Chat;
+
+// Message is one message, without reactions. sender is empty when from_me.
+// text is empty for a message with no text, such as a lone attachment.
+typedef struct Message {
+    int64_t id;
+    int64_t sent_unix;
+    bool from_me;
+    String sender;
+    String text;
+} Message;
+
+// chatdb_default_path is ~/Library/Messages/chat.db, in arena.
+String chatdb_default_path(Arena *arena);
+
+// chatdb_open opens path read-only. Failing to read it gives ERR_PLATFORM with
+// the Full Disk Access hint, since that is the usual reason.
+[[nodiscard]] Error chatdb_open(Arena *arena, String path, ChatDb **db, Err *err);
+void chatdb_close(ChatDb *db);
+
+// chatdb_chats lists up to limit chats with messages, latest first, in arena.
+[[nodiscard]] Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err);
+
+// chatdb_history lists the latest limit messages of chat_id, oldest first, in arena.
+[[nodiscard]] Error chatdb_history(ChatDb *db, Arena *arena, int64_t chat_id, size_t limit, Message **messages,
+                                   size_t *count, Err *err);

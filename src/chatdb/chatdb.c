@@ -1,0 +1,175 @@
+#include "chatdb.h"
+
+#include <sqlite3.h>
+#include <stdio.h>
+
+#include "mc/platform/platform.h"
+#include "../typedstream.h"
+
+struct ChatDb {
+    sqlite3 *handle;
+};
+
+// message.date counts nanoseconds from 2001-01-01, Apple's reference date.
+enum : int64_t { APPLE_EPOCH_UNIX = 978307200, NANOSECONDS_PER_SECOND = 1000000000 };
+
+static const char FULL_DISK_ACCESS_HINT[] =
+    "grant your terminal Full Disk Access in System Settings > Privacy & Security";
+
+static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name, ''), c.chat_identifier), MAX(m.date)"
+                                " FROM chat c"
+                                " JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID"
+                                " JOIN message m ON m.ROWID = cmj.message_id"
+                                " GROUP BY c.ROWID ORDER BY 3 DESC LIMIT ?";
+
+// Reactions (tapbacks) are rows of their own with associated_message_type set.
+static const char HISTORY_SQL[] = "SELECT m.ROWID, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody"
+                                  " FROM message m"
+                                  " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"
+                                  " LEFT JOIN handle h ON h.ROWID = m.handle_id"
+                                  " WHERE cmj.chat_id = ? AND m.associated_message_type = 0"
+                                  " ORDER BY m.date DESC, m.ROWID DESC LIMIT ?";
+
+static int64_t apple_date_to_unix(int64_t date)
+{
+    return date / NANOSECONDS_PER_SECOND + APPLE_EPOCH_UNIX;
+}
+
+static String column_text(Arena *arena, sqlite3_stmt *statement, int column)
+{
+    const char *data = (const char *)sqlite3_column_text(statement, column);
+    size_t len = (size_t)sqlite3_column_bytes(statement, column);
+    return data == NULL ? (String){ 0 } : str_copy(arena, (String){ data, len });
+}
+
+static String column_blob(sqlite3_stmt *statement, int column)
+{
+    const void *data = sqlite3_column_blob(statement, column);
+    return (String){ data, (size_t)sqlite3_column_bytes(statement, column) };
+}
+
+// message_text prefers the text column; newer messages leave it empty and keep
+// the body in attributedBody. A body that does not decode reads as no text.
+static String message_text(Arena *arena, sqlite3_stmt *statement)
+{
+    String text = column_text(arena, statement, 4);
+    if (text.len > 0) {
+        return text;
+    }
+    String decoded;
+    if (typedstream_text(column_blob(statement, 5), &decoded, nullptr) != ERR_OK) {
+        return (String){ 0 };
+    }
+    return str_copy(arena, decoded);
+}
+
+[[nodiscard]] static Error sqlite_error(ChatDb *db, Err *err, const char *what)
+{
+    return err_set(err, ERR_IO, "%s: %s", what, sqlite3_errmsg(db->handle));
+}
+
+[[nodiscard]] static Error prepare(ChatDb *db, const char *sql, size_t sql_len, sqlite3_stmt **statement, Err *err)
+{
+    if (sqlite3_prepare_v2(db->handle, sql, (int)sql_len, statement, NULL) != SQLITE_OK) {
+        return sqlite_error(db, err, "cannot query chat.db");
+    }
+    return ERR_OK;
+}
+
+String chatdb_default_path(Arena *arena)
+{
+    String home = env_home(arena);
+    size_t capacity = home.len + sizeof "/Library/Messages/chat.db";
+    char *path = arena_push(arena, capacity);
+    int len = snprintf(path, capacity, "%.*s/Library/Messages/chat.db", (int)home.len, home.data);
+    return (String){ path, (size_t)len };
+}
+
+Error chatdb_open(Arena *arena, String path, ChatDb **db, Err *err)
+{
+    ChatDb *opened = arena_push(arena, sizeof *opened);
+    String path_z = str_copy(arena, path);
+    // Reading the schema is the first access the sandbox can refuse.
+    if (sqlite3_open_v2(path_z.data, &opened->handle, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
+        sqlite3_exec(opened->handle, "SELECT 1 FROM message LIMIT 1", NULL, NULL, NULL) != SQLITE_OK) {
+        Error code = err_set(err, ERR_PLATFORM, "cannot read %s: %s; %s", path_z.data, sqlite3_errmsg(opened->handle),
+                             FULL_DISK_ACCESS_HINT);
+        sqlite3_close(opened->handle);
+        return code;
+    }
+    *db = opened;
+    return ERR_OK;
+}
+
+void chatdb_close(ChatDb *db)
+{
+    sqlite3_close(db->handle);
+}
+
+Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err)
+{
+    sqlite3_stmt *statement;
+    Error error = prepare(db, CHATS_SQL, sizeof CHATS_SQL, &statement, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    sqlite3_bind_int64(statement, 1, (sqlite3_int64)limit);
+    Chat *items = NULL;
+    size_t capacity = 0;
+    size_t n = 0;
+    int status;
+    while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
+        items = arena_grow(arena, items, &capacity, n, sizeof *items);
+        items[n++] = (Chat){
+            .id = sqlite3_column_int64(statement, 0),
+            .name = column_text(arena, statement, 1),
+            .last_message_unix = apple_date_to_unix(sqlite3_column_int64(statement, 2)),
+        };
+    }
+    sqlite3_finalize(statement);
+    if (status != SQLITE_DONE) {
+        return sqlite_error(db, err, "cannot list chats");
+    }
+    *chats = items;
+    *count = n;
+    return ERR_OK;
+}
+
+Error chatdb_history(ChatDb *db, Arena *arena, int64_t chat_id, size_t limit, Message **messages, size_t *count,
+                     Err *err)
+{
+    sqlite3_stmt *statement;
+    Error error = prepare(db, HISTORY_SQL, sizeof HISTORY_SQL, &statement, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    sqlite3_bind_int64(statement, 1, chat_id);
+    sqlite3_bind_int64(statement, 2, (sqlite3_int64)limit);
+    Message *items = NULL;
+    size_t capacity = 0;
+    size_t n = 0;
+    int status;
+    while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
+        items = arena_grow(arena, items, &capacity, n, sizeof *items);
+        bool from_me = sqlite3_column_int(statement, 2) != 0;
+        items[n++] = (Message){
+            .id = sqlite3_column_int64(statement, 0),
+            .sent_unix = apple_date_to_unix(sqlite3_column_int64(statement, 1)),
+            .from_me = from_me,
+            .sender = from_me ? (String){ 0 } : column_text(arena, statement, 3),
+            .text = message_text(arena, statement),
+        };
+    }
+    sqlite3_finalize(statement);
+    if (status != SQLITE_DONE) {
+        return sqlite_error(db, err, "cannot read history");
+    }
+    for (size_t i = 0; i < n / 2; i++) {
+        Message swap = items[i];
+        items[i] = items[n - 1 - i];
+        items[n - 1 - i] = swap;
+    }
+    *messages = items;
+    *count = n;
+    return ERR_OK;
+}
