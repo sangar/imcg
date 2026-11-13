@@ -8,7 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-The POC passed on 13 November. Everything the TUI waits on is done. Next is picking from [Later](#later).
+The POC passed on 13 November. The TUI is done. Next is picking from [Later](#later).
 
 ## Principles
 
@@ -98,6 +98,11 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 - [x] **Edited and unsent messages** marked `(edited)` and `(unsent)` in `history` and `watch`, from `date_edited` and `date_retracted`, and as `edited` and `unsent` in JSON, done on 13 November.
 - [x] **Tapbacks** shown after the message they react to in `history`, replayed so one taken back or replaced is gone, and reported as they happen by `watch`, done on 13 November. Only tapbacks on a message's first part are matched.
 
+## TUI
+
+- [x] **A full-screen TUI** (`imcg` with no arguments), done on 13 November: chats on the left with unread marks kept in memory, the open chat's last 300 messages on the right, an input line that sends on a worker thread, and updates every 250 ms. `src/tui.c` keeps update and draw pure and is tested by feeding keys and comparing screen rows. Older history beyond 300 messages and mouse support are not done.
+- [x] **Contact names voted across accounts:** the name most cards give a handle wins, since the same person often has cards in several accounts.
+
 ## Feature ideas
 
 The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
@@ -113,7 +118,6 @@ Nothing yet; pick from Later.
 - **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
 - **SMS** to numbers without iMessage, through Text Message Forwarding on the paired iPhone, by picking the SMS account in the send script.
 - **`stats`:** messages and media per chat and over time, as imsg has.
-- **A full-screen TUI** (`imcg` with no arguments): chats on the left, the open chat's history on the right, an input line to send, updating live, much like Messages.app. Built from parts that exist: `chatdb` and `MessageWatch` for data, `message_send` on a worker thread so a slow `osascript` never freezes the screen, and libmc's `terminal.h`, `poll.h` and `mc/term` (`screen.h` draws only changed cells, `list.h` picks the chat, `input.h` reads keys). One `src/tui.c` with a pure update and draw, tested by feeding keys and comparing screen rows. Needs loading older history by ROWID and careful wrapping of wide characters; unread marks stay in memory, since imcg never writes `chat.db`, and images show as `[image]`. Waits for contact names and tapbacks, which it wants to show.
 - **Shell completions** for zsh, bash and fish.
 - **Homebrew install** from a tap, with signed release builds, once the POC passes.
 

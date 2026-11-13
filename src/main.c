@@ -9,6 +9,7 @@
 #include "send.c"
 #include "typedstream.c"
 #include "watch_cmd.c"
+#include "tui.c"
 
 static int fail(const Err *err)
 {
@@ -35,14 +36,6 @@ static void open_settings(Arena *arena, const char *pane)
     (void)process_run_timeout(arena, argv, (String){ 0 }, SEND_TIMEOUT_MS, &result, nullptr);
 }
 
-static void name_people(const Contacts *contacts, Arena *arena, Message *message)
-{
-    message->sender_name = contacts_name(contacts, arena, message->sender);
-    for (size_t i = 0; i < message->reaction_count; i++) {
-        message->reactions[i].sender_name = contacts_name(contacts, arena, message->reactions[i].sender);
-    }
-}
-
 static int print_chats(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
 {
     Chat *chats;
@@ -67,7 +60,7 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
-        name_people(contacts, arena, &messages[i]);
+        contacts_name_people(contacts, arena, &messages[i]);
         print(cli_format_message(arena, &messages[i], options->json, false));
     }
     return 0;
@@ -90,7 +83,7 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
             return fail(&err);
         }
         for (size_t i = 0; i < count; i++) {
-            name_people(contacts, arena, &messages[i]);
+            contacts_name_people(contacts, arena, &messages[i]);
             print(cli_format_message(arena, &messages[i], options->json, options->chat_id == 0));
         }
         fflush(stdout);
@@ -151,6 +144,12 @@ int main(int argc, char **argv)
         return fail(&err);
     }
     Contacts *contacts = contacts_load(arena, contacts_default_dir(arena));
+    if (options.command == COMMAND_TUI) {
+        Error error = tui_run(db, contacts, &err);
+        chatdb_close(db);
+        arena_destroy(arena);
+        return error == ERR_OK ? 0 : fail(&err);
+    }
     int status = options.command == COMMAND_CHATS     ? print_chats(db, arena, contacts, &options)
                  : options.command == COMMAND_HISTORY ? print_history(db, arena, contacts, &options)
                                                       : print_new_messages(db, arena, contacts, &options);

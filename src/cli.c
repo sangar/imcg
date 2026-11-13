@@ -49,7 +49,8 @@ static bool parse_positive(const char *arg, int64_t *value)
 Error cli_parse(int argc, char **argv, Options *options, Err *err)
 {
     if (argc < 2) {
-        return err_set(err, ERR_INVALID_ARGUMENT, "a command is needed");
+        *options = (Options){ .command = COMMAND_TUI };
+        return ERR_OK;
     }
     Error error = parse_command(argv[1], options, err);
     if (error != ERR_OK) {
@@ -129,7 +130,7 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
     return str_builder_finish(&line);
 }
 
-static String person(const Reaction *reaction)
+String cli_person(const Reaction *reaction)
 {
     return reaction->from_me ? S("me") : reaction->sender_name.len > 0 ? reaction->sender_name : reaction->sender;
 }
@@ -184,13 +185,19 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
     append_date(&line, message->sent_unix, false);
     str_builder_append_char(&line, '\t');
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
-    str_builder_append(&line, person(&sender));
+    str_builder_append(&line, cli_person(&sender));
     str_builder_append_char(&line, '\t');
+    str_builder_append(&line, cli_message_body(arena, message));
+    str_builder_append_char(&line, '\n');
+    return str_builder_finish(&line);
+}
+
+String cli_message_body(Arena *arena, const Message *message)
+{
     if (message->reaction.len > 0) {
-        str_builder_append_format(&line, "%s %.*s %s “%.*s”\n", message->removed ? "removed" : "reacted",
-                                  (int)message->reaction.len, message->reaction.data,
-                                  message->removed ? "from" : "to", (int)message->text.len, message->text.data);
-        return str_builder_finish(&line);
+        return str_format(arena, "%s %.*s %s “%.*s”", message->removed ? "removed" : "reacted",
+                          (int)message->reaction.len, message->reaction.data, message->removed ? "from" : "to",
+                          (int)message->text.len, message->text.data);
     }
     StringList parts = { 0 };
     if (message->unsent) {
@@ -209,12 +216,10 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
             str_builder_append(&reactions, i == 0 ? S("[") : S(", "));
             str_builder_append(&reactions, message->reactions[i].emoji);
             str_builder_append_char(&reactions, ' ');
-            str_builder_append(&reactions, person(&message->reactions[i]));
+            str_builder_append(&reactions, cli_person(&message->reactions[i]));
         }
         str_builder_append_char(&reactions, ']');
         strlist_push(arena, &parts, str_builder_finish(&reactions));
     }
-    str_builder_append(&line, parts.count > 0 ? str_join(arena, parts, S(" ")) : S("(no text)"));
-    str_builder_append_char(&line, '\n');
-    return str_builder_finish(&line);
+    return parts.count > 0 ? str_join(arena, parts, S(" ")) : S("(no text)");
 }

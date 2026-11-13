@@ -17,6 +17,7 @@ typedef struct Chat {
     String name;
     bool named;
     StringList participants;
+    String guid;
     int64_t last_message_unix;
 } Chat;
 

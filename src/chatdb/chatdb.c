@@ -19,7 +19,7 @@ static const char FULL_DISK_ACCESS_HINT[] =
 static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name, ''), c.chat_identifier), MAX(m.date),"
                                 " COALESCE(c.display_name, '') != '',"
                                 " (SELECT group_concat(h.id, char(10)) FROM chat_handle_join chj"
-                                "  JOIN handle h ON h.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID)"
+                                "  JOIN handle h ON h.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID), c.guid"
                                 " FROM chat c"
                                 " JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID"
                                 " JOIN message m ON m.ROWID = cmj.message_id"
@@ -171,6 +171,7 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
             .last_message_unix = apple_date_to_unix(sqlite3_column_int64(statement, 2)),
             .named = sqlite3_column_int(statement, 3) != 0,
             .participants = strlist_from_lines(arena, column_text(arena, statement, 4)),
+            .guid = column_text(arena, statement, 5),
         };
     }
     sqlite3_finalize(statement);

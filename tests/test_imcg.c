@@ -11,6 +11,7 @@
 #include "../src/send.c"
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
+#include "../src/tui.c"
 
 typedef struct Checks {
     size_t run;
@@ -304,7 +305,7 @@ static void command_lines_are_parsed(Checks *checks)
     check(checks, parse("send +4700000001 --json", &o) == ERR_OK && str_equal(o.text, S("--json")),
           "send takes its text verbatim, even when it looks like a flag");
 
-    check(checks, parse_rejects(""), "a command is required");
+    check(checks, parse("", &o) == ERR_OK && o.command == COMMAND_TUI, "no command opens the full-screen view");
     check(checks, parse_rejects("chat"), "an unknown command is rejected");
     check(checks, parse_rejects("history"), "history needs a chat id");
     check(checks, parse_rejects("history abc"), "a chat id must be a number");
@@ -337,12 +338,24 @@ static void write_address_book(Arena *arena, String directory)
     sqlite3_close(db);
 }
 
+// write_other_name renames Ola's card in directory, as an older account might have it.
+static void write_other_name(Arena *arena, String directory)
+{
+    sqlite3 *db;
+    must(sqlite3_open(str_cstr(arena, str_format(arena, "%.*s/AddressBook-v22.abcddb", (int)directory.len, directory.data)), &db));
+    must(sqlite3_exec(db, "UPDATE ZABCDRECORD SET ZFIRSTNAME = 'Mamma', ZLASTNAME = NULL WHERE Z_PK = 1", NULL, NULL, NULL));
+    sqlite3_close(db);
+}
+
 static void contact_names_are_found(Checks *checks, Arena *arena)
 {
-    write_address_book(arena, S("out/addressbook/Sources/account"));
+    write_address_book(arena, S("out/addressbook/Sources/a"));
+    write_address_book(arena, S("out/addressbook/Sources/b"));
+    write_address_book(arena, S("out/addressbook/Sources/c"));
+    write_other_name(arena, S("out/addressbook/Sources/a"));
     Contacts *contacts = contacts_load(arena, S("out/addressbook"));
     check(checks, str_equal(contacts_name(contacts, arena, S("+4700000001")), S("Ola Nordmann")),
-          "a number stored without its country code finds the contact");
+          "a number stored without its country code finds the name most accounts give it");
     check(checks, str_equal(contacts_name(contacts, arena, S("ola@example.com")), S("Ola Nordmann")),
           "an email finds the contact whatever its case");
     check(checks, str_equal(contacts_name(contacts, arena, S("+4722000000")), S("Example AS")),
@@ -357,6 +370,77 @@ static void contact_names_are_found(Checks *checks, Arena *arena)
     check(checks, str_equal(contacts_chat_name(contacts, arena, &named), S("Hiking")), "a named chat keeps its name");
     check(checks, contacts_name(contacts_load(arena, S("out/no-addressbook")), arena, S("+4700000001")).len == 0,
           "a missing address book gives no names");
+}
+
+static Event key(Key k)
+{
+    return (Event){ .key = k };
+}
+
+static Event typed(uint32_t codepoint)
+{
+    return (Event){ .key = KEY_CHAR, .codepoint = codepoint };
+}
+
+// screen_row is the glyphs of row y as UTF-8, wide glyphs' right halves left out.
+static String screen_row(Screen *screen, Arena *arena, int y)
+{
+    StringBuilder row = str_builder_create(arena, 256);
+    for (int x = 0; x < screen_width(screen); x++) {
+        uint32_t glyph = screen_cell(screen, x, y)->glyph;
+        if (glyph != 0) {
+            char bytes[UTF8_MAX_BYTES];
+            str_builder_append(&row, (String){ bytes, utf8_encode(glyph, bytes) });
+        }
+    }
+    return str_builder_finish(&row);
+}
+
+static void tui_keys_are_handled(Checks *checks, Arena *arena)
+{
+    Chat chats[] = { { .id = 1, .name = S("Ola") }, { .id = 2, .name = S("Hiking") } };
+    bool unread[] = { false, true };
+    Tui tui = { .chats = chats, .unread = unread, .chat_count = 2 };
+    check(checks, tui_handle(&tui, key(KEY_UP)) == TUI_NONE && tui.selected == 0, "up on the first chat stays");
+    check(checks, tui_handle(&tui, key(KEY_DOWN)) == TUI_OPEN_CHAT && tui.selected == 1, "down opens the next chat");
+    check(checks, tui_handle(&tui, key(KEY_DOWN)) == TUI_NONE && tui.selected == 1, "down on the last chat stays");
+    check(checks, tui_handle(&tui, key(KEY_ENTER)) == TUI_NONE, "enter with nothing typed sends nothing");
+
+    tui_handle(&tui, typed('H'));
+    tui_handle(&tui, typed(0xE6));
+    tui_handle(&tui, typed('!'));
+    tui_handle(&tui, key(KEY_BACKSPACE));
+    check(checks, str_equal((String){ tui.input, tui.input_len }, S("Hæ")), "typing and backspace edit the input by character");
+    check(checks, tui_handle(&tui, key(KEY_ENTER)) == TUI_SEND, "enter sends the input");
+    check(checks, tui_handle(&tui, key(KEY_ESCAPE)) == TUI_QUIT, "escape quits");
+    check(checks, tui_handle(&tui, (Event){ .key = KEY_CHAR, .codepoint = 'c', .ctrl = true }) == TUI_QUIT, "ctrl-c quits");
+}
+
+static void tui_is_drawn(Checks *checks, Arena *arena)
+{
+    Chat chats[] = { { .id = 1, .name = S("Ola") }, { .id = 2, .name = S("Hiking") } };
+    bool unread[] = { false, true };
+    Message messages[] = {
+        { .sent_unix = 0, .sender = S("+4700000001"), .sender_name = S("Ola"), .text = S("Hei 👋") },
+        { .sent_unix = 60, .from_me = true, .text = S("Hallo") },
+    };
+    Tui tui = { .chats = chats, .unread = unread, .chat_count = 2, .messages = messages, .message_count = 2 };
+    memcpy(tui.input, "Ok", 2);
+    tui.input_len = 2;
+    Screen *screen = screen_create(COLOR_DEPTH_TRUE);
+    screen_resize(screen, 60, 10);
+    tui_draw(&tui, screen, arena);
+    check(checks, str_contains(screen_row(screen, arena, 0), S("  Ola")) && str_contains(screen_row(screen, arena, 0), S("│ Ola")),
+          "the chats are listed and the open one is named at the top");
+    check(checks, str_starts_with(screen_row(screen, arena, 1), S("• Hiking")), "an unread chat is marked");
+    check(checks, str_contains(screen_row(screen, arena, 6), S(" Ola Hei 👋")), "a message shows its sender and text");
+    check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo")), "the newest message is at the bottom");
+    check(checks, str_contains(screen_row(screen, arena, 9), S("> Ok█")), "the input is on the last row");
+
+    tui.scroll = 1;
+    tui_draw(&tui, screen, arena);
+    check(checks, str_contains(screen_row(screen, arena, 7), S(" Ola Hei 👋")), "scrolling moves the messages down");
+    screen_destroy(screen);
 }
 
 static void output_is_formatted(Checks *checks, Arena *arena)
@@ -422,6 +506,8 @@ int main(void)
     watch_follows_one_chat(&checks, arena);
     command_lines_are_parsed(&checks);
     contact_names_are_found(&checks, arena);
+    tui_keys_are_handled(&checks, arena);
+    tui_is_drawn(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);

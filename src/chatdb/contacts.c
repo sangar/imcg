@@ -7,8 +7,17 @@
 #include "mc/platform/platform.h"
 #include "mc/text/unicode.h"
 
+// NameVotes are the names the cards holding one handle give it, and how many
+// cards give each. The same person often has a card in several accounts.
+typedef struct NameVotes {
+    String *names;
+    size_t *counts;
+    size_t count;
+    size_t capacity;
+} NameVotes;
+
 struct Contacts {
-    StrMap *names;
+    StrMap *votes;
 };
 
 static const char ADDRESS_BOOK_FILE[] = "AddressBook-v22.abcddb";
@@ -49,6 +58,27 @@ static String column_string(Arena *arena, sqlite3_stmt *statement, int column)
     return data == NULL ? (String){ 0 } : str_copy(arena, (String){ data, (size_t)sqlite3_column_bytes(statement, column) });
 }
 
+static void vote(Contacts *contacts, Arena *arena, String key, String name)
+{
+    NameVotes *votes = strmap_get(contacts->votes, key);
+    if (votes == NULL) {
+        votes = arena_push(arena, sizeof *votes);
+        *votes = (NameVotes){ 0 };
+        strmap_put(contacts->votes, key, votes);
+    }
+    for (size_t i = 0; i < votes->count; i++) {
+        if (str_equal(votes->names[i], name)) {
+            votes->counts[i]++;
+            return;
+        }
+    }
+    size_t capacity = votes->capacity;
+    votes->names = arena_grow(arena, votes->names, &capacity, votes->count, sizeof *votes->names);
+    votes->counts = arena_grow(arena, votes->counts, &votes->capacity, votes->count, sizeof *votes->counts);
+    votes->names[votes->count] = name;
+    votes->counts[votes->count++] = 1;
+}
+
 // add_address_book adds the handles of one database. One that cannot be read
 // adds nothing: names are a nicety, and handles are shown instead.
 static void add_address_book(Contacts *contacts, Arena *arena, String path)
@@ -63,10 +93,8 @@ static void add_address_book(Contacts *contacts, Arena *arena, String path)
         while (sqlite3_step(statement) == SQLITE_ROW) {
             String name = column_string(arena, statement, 0);
             String key = handle_key(arena, column_string(arena, statement, 1));
-            if (name.len > 0 && key.len > 0 && !strmap_has(contacts->names, key)) {
-                String *value = arena_push(arena, sizeof *value);
-                *value = name;
-                strmap_put(contacts->names, key, value);
+            if (name.len > 0 && key.len > 0) {
+                vote(contacts, arena, key, name);
             }
         }
     }
@@ -88,7 +116,7 @@ String contacts_default_dir(Arena *arena)
 Contacts *contacts_load(Arena *arena, String directory)
 {
     Contacts *contacts = arena_push(arena, sizeof *contacts);
-    contacts->names = strmap_create(arena, 256);
+    contacts->votes = strmap_create(arena, 256);
     add_address_book(contacts, arena, join_path(arena, directory, S(ADDRESS_BOOK_FILE)));
     String sources = join_path(arena, directory, S("Sources"));
     StringList accounts = { 0 };
@@ -103,8 +131,17 @@ Contacts *contacts_load(Arena *arena, String directory)
 
 String contacts_name(const Contacts *contacts, Arena *arena, String handle)
 {
-    String *name = strmap_get(contacts->names, handle_key(arena, handle));
-    return name == NULL ? (String){ 0 } : *name;
+    const NameVotes *votes = strmap_get(contacts->votes, handle_key(arena, handle));
+    if (votes == NULL) {
+        return (String){ 0 };
+    }
+    size_t best = 0;
+    for (size_t i = 1; i < votes->count; i++) {
+        if (votes->counts[i] > votes->counts[best]) {
+            best = i;
+        }
+    }
+    return votes->names[best];
 }
 
 String contacts_chat_name(const Contacts *contacts, Arena *arena, const Chat *chat)
@@ -120,4 +157,12 @@ String contacts_chat_name(const Contacts *contacts, Arena *arena, const Chat *ch
         str_builder_append(&names, name.len > 0 ? name : handle);
     }
     return str_builder_finish(&names);
+}
+
+void contacts_name_people(const Contacts *contacts, Arena *arena, Message *message)
+{
+    message->sender_name = contacts_name(contacts, arena, message->sender);
+    for (size_t i = 0; i < message->reaction_count; i++) {
+        message->reactions[i].sender_name = contacts_name(contacts, arena, message->reactions[i].sender);
+    }
 }
