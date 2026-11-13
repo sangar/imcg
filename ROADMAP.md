@@ -86,27 +86,37 @@ Done when:
 
 ## Feature ideas
 
+The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
+
 ### Worth doing soon
 
-- **JSON output** (`--json`) on `chats`, `history` and `watch`, so scripts and agents can use it, as imsg has.
-- **Edited and unsent messages** shown as such. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
+- **JSON output** (`--json`) on `chats`, `history` and `watch`, one object per line, so scripts and agents can use it, as imsg has.
+- **Choose how much and which chat:** `--limit` on `chats` and `history` instead of the fixed 20 and 50, and `--chat-id` on `watch` to follow one chat, as imsg has.
+- **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
 
 ### Later
 
-- **Contact names** instead of handles, read from the AddressBook database.
-- **Tapbacks** shown on the message they react to.
-- **Attachments** listed with their path under `~/Library/Messages/Attachments`.
+- **Contact names** instead of handles, read from the AddressBook database, as imsg does when Contacts access is granted.
+- **Tapbacks** shown on the message they react to, in `history` and as events in `watch`.
+- **Attachments** listed with their path under `~/Library/Messages/Attachments`, as imsg's `history --attachments`.
+- **Send a file** with `send --file`, through the same AppleScript `send` that takes a POSIX file.
+- **Send a tapback.** imsg does it through Automation alone, without private frameworks; check how before planning it.
+- **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
+- **SMS** to numbers without iMessage, through Text Message Forwarding on the paired iPhone, by picking the SMS account in the send script.
+- **`stats`:** messages and media per chat and over time, as imsg has.
+- **Shell completions** for zsh, bash and fish.
+- **Homebrew install** from a tap, with signed release builds, once the POC passes.
 
 ### Not now
 
-- **Waking on writes instead of polling,** with kqueue's `EVFILT_VNODE` and `NOTE_WRITE` on `chat.db-wal`, added to libmc's `watch.h`. Revisit if polling shows up in battery use.
-
+- **Waking on writes instead of polling,** with kqueue's `EVFILT_VNODE` and `NOTE_WRITE` on `chat.db-wal`, added to libmc's `watch.h`. imsg combines file events with a polling fallback. Revisit if polling shows up in battery use.
 - **Group sends.** AppleScript addressing of group chats is unreliable; revisit if someone needs it.
-- **JSON-RPC mode** as imsg has. Revisit when a program, not a person, is the main user.
+- **JSON-RPC mode** (`rpc`) and model-ready help (`completions llm`), as imsg has. Revisit when a program, not a person, is the main user.
+- **Linux builds that read a copied `chat.db`,** as imsg ships. Revisit if someone wants to read an archive away from the Mac; it needs the Linux targets this file leaves out.
 
 ### Not doing
 
-- **Injecting into Messages.app or using IMCore.** Private frameworks break between macOS releases and need SIP changes. Typing indicators and sending reactions are out with them.
+- **Injecting into Messages.app or using IMCore.** Private frameworks break between macOS releases and need SIP turned off. Out with them go imsg's typing indicators, read receipts, rich sends, editing and unsending, stickers, polls, chat management and `chat-create`.
 - **Writing to `chat.db`.** Messages.app owns it.
 
 ## Open questions
