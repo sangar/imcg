@@ -109,10 +109,13 @@ The bar is [imsg](https://github.com/steipete/imsg): everything it does without 
 - **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
 - **SMS** to numbers without iMessage, through Text Message Forwarding on the paired iPhone, by picking the SMS account in the send script.
 - **`stats`:** messages and media per chat and over time, as imsg has.
+- **A full-screen TUI** (`imcg` with no arguments): chats on the left, the open chat's history on the right, an input line to send, updating live, much like Messages.app. Built from parts that exist: `chatdb` and `MessageWatch` for data, `message_send` on a worker thread so a slow `osascript` never freezes the screen, and libmc's `terminal.h`, `poll.h` and `mc/term` (`screen.h` draws only changed cells, `list.h` picks the chat, `input.h` reads keys). One `src/tui.c` with a pure update and draw, tested by feeding keys and comparing screen rows. Needs loading older history by ROWID and careful wrapping of wide characters; unread marks stay in memory, since imcg never writes `chat.db`, and images show as `[image]`. Waits for contact names and tapbacks, which it wants to show.
 - **Shell completions** for zsh, bash and fish.
 - **Homebrew install** from a tap, with signed release builds, once the POC passes.
 
 ### Not now
+
+- **Images in the TUI** through the kitty or sixel graphics protocol. Revisit once the TUI is in use.
 
 - **Waking on writes instead of polling,** with kqueue's `EVFILT_VNODE` and `NOTE_WRITE` on `chat.db-wal`, added to libmc's `watch.h`. imsg combines file events with a polling fallback. Revisit if polling shows up in battery use.
 - **Group sends.** AppleScript addressing of group chats is unreliable; revisit if someone needs it.
