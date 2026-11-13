@@ -11,7 +11,9 @@ typedef struct ChatDbFixture ChatDbFixture;
 
 // FixtureMessage is one message row. A NULL text leaves the column NULL; reaction
 // is associated_message_type, 0 for an ordinary message; attachment is a
-// filename, as chat.db keeps it, or NULL for none.
+// filename, as chat.db keeps it, or NULL for none. Every message's guid is
+// "msg-<id>"; a tapback names the message it reacts_to by id, and emoji is the
+// one picked for a custom tapback.
 typedef struct FixtureMessage {
     int64_t id;
     int64_t chat;
@@ -22,6 +24,10 @@ typedef struct FixtureMessage {
     bool from_me;
     int reaction;
     const char *attachment;
+    bool edited;
+    bool unsent;
+    int64_t reacts_to;
+    const char *emoji;
 } FixtureMessage;
 
 // chatdb_fixture_open creates path in WAL mode with handles 1 and 2, the

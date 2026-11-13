@@ -35,9 +35,12 @@ static void open_settings(Arena *arena, const char *pane)
     (void)process_run_timeout(arena, argv, (String){ 0 }, SEND_TIMEOUT_MS, &result, nullptr);
 }
 
-static String sender_name(const Contacts *contacts, Arena *arena, const Message *message)
+static void name_people(const Contacts *contacts, Arena *arena, Message *message)
 {
-    return message->from_me ? (String){ 0 } : contacts_name(contacts, arena, message->sender);
+    message->sender_name = contacts_name(contacts, arena, message->sender);
+    for (size_t i = 0; i < message->reaction_count; i++) {
+        message->reactions[i].sender_name = contacts_name(contacts, arena, message->reactions[i].sender);
+    }
 }
 
 static int print_chats(ChatDb *db, Arena *arena, const Contacts *contacts, const Options *options)
@@ -64,7 +67,8 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
-        print(cli_format_message(arena, &messages[i], sender_name(contacts, arena, &messages[i]), options->json, false));
+        name_people(contacts, arena, &messages[i]);
+        print(cli_format_message(arena, &messages[i], options->json, false));
     }
     return 0;
 }
@@ -86,8 +90,8 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
             return fail(&err);
         }
         for (size_t i = 0; i < count; i++) {
-            print(cli_format_message(arena, &messages[i], sender_name(contacts, arena, &messages[i]), options->json,
-                                     options->chat_id == 0));
+            name_people(contacts, arena, &messages[i]);
+            print(cli_format_message(arena, &messages[i], options->json, options->chat_id == 0));
         }
         fflush(stdout);
         arena_release(mark);

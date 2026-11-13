@@ -87,7 +87,7 @@ static ChatDbFixture *open_fixture(Arena *arena, const char *path)
     chatdb_fixture_add(fixture,
                        (FixtureMessage){ .id = 2, .chat = 1, .body = body, .handle = 1, .seconds = 200, .from_me = true });
     chatdb_fixture_add(fixture, (FixtureMessage){
-                                    .id = 3, .chat = 1, .text = "Loved “Hi”", .handle = 1, .seconds = 300, .reaction = 2000 });
+                                    .id = 3, .chat = 1, .text = "Loved “Hi”", .handle = 1, .seconds = 300, .reaction = 2000, .reacts_to = 1 });
     chatdb_fixture_add(fixture, (FixtureMessage){ .id = 4, .chat = 2, .text = "", .body = body, .handle = 2, .seconds = 50 });
     return fixture;
 }
@@ -152,9 +152,24 @@ static void history_is_read(Checks *checks, Arena *arena)
                                                  .attachment = "~/Library/Messages/Attachments/ab/photo.heic" });
     read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
     String expected = str_concat(arena, env_home(arena), S("/Library/Messages/Attachments/ab/photo.heic"));
+    check(checks, read && count == 4 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("❤️")) &&
+                      str_equal(messages[0].reactions[0].sender, S("+4700000001")),
+          "a message carries its tapbacks");
     check(checks, read && count == 4 && messages[3].attachments.count == 1 &&
                       str_equal(messages[3].attachments.items[0], expected) && messages[3].text.len == 0,
           "an attachment has its full path, and its placeholder is left out of the text");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 7, .chat = 1, .text = "Fixed", .handle = 1, .seconds = 600, .edited = true });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 8, .chat = 1, .handle = 1, .seconds = 700, .unsent = true });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 9, .chat = 1, .handle = 2, .seconds = 800, .reaction = 2006,
+                                                 .reacts_to = 1, .emoji = "🎉" });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 10, .chat = 1, .handle = 1, .seconds = 900, .reaction = 3000, .reacts_to = 1 });
+    read = opened && chatdb_history(db, arena, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 6 && messages[4].edited && !messages[4].unsent, "an edited message is marked");
+    check(checks, read && count == 6 && messages[5].unsent, "an unsent message is marked");
+    check(checks, read && count == 6 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("🎉")) &&
+                      str_equal(messages[0].reactions[0].sender, S("friend@example.com")),
+          "a tapback taken back is gone, and a custom one shows its emoji");
     if (opened) {
         chatdb_close(db);
     }
@@ -182,12 +197,15 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 2, .text = "New", .handle = 2, .seconds = 500 });
     chatdb_fixture_add(writer, (FixtureMessage){
-                                   .id = 6, .chat = 2, .text = "Liked “New”", .handle = 1, .seconds = 501, .reaction = 2001 });
+                                   .id = 6, .chat = 2, .text = "Liked “New”", .handle = 1, .seconds = 501, .reaction = 2001, .reacts_to = 5 });
     Message *messages = NULL;
     size_t count = 0;
     bool read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
-    check(checks, read && count == 1 && messages[0].id == 5 && messages[0].chat_id == 2,
-          "a new message is reported with its chat, and its reaction is not");
+    check(checks, read && count == 2 && messages[0].id == 5 && messages[0].chat_id == 2,
+          "a new message is reported with its chat");
+    check(checks, read && count == 2 && str_equal(messages[1].reaction, S("👍")) && !messages[1].removed &&
+                      str_equal(messages[1].text, S("New")),
+          "a new tapback is reported with the text it reacts to");
 
     read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 0, "a message is reported once");
@@ -351,29 +369,43 @@ static void output_is_formatted(Checks *checks, Arena *arena)
 
     Message mine = { .id = 9, .chat_id = 2, .sent_unix = 1700000000, .from_me = true, .text = S("a\nb 👍") };
     check(checks,
-          str_equal(cli_format_message(arena, &mine, (String){ 0 }, true, false),
+          str_equal(cli_format_message(arena, &mine, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
-                      "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[]}\n")),
+                      "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[],\"edited\":false,\"unsent\":false,"
+                      "\"reactions\":[],\"reaction\":null,\"removed\":false}\n")),
           "a sent message has a null sender and escaped text");
 
     Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
-    check(checks, str_contains(cli_format_message(arena, &received, S("Ola"), true, false),
+    Message named = received;
+    named.sender_name = S("Ola");
+    check(checks, str_contains(cli_format_message(arena, &named, true, false),
                                S("\"sender\":\"+4700000001\",\"sender_name\":\"Ola\",\"text\":\"\"")),
           "a received message names its sender and their contact name, and no text is an empty string");
 
-    String line = cli_format_message(arena, &received, (String){ 0 }, false, true);
+    String line = cli_format_message(arena, &received, false, true);
     check(checks, str_starts_with(line, S("2\t")) && str_ends_with(line, S("\t+4700000001\t(no text)\n")),
           "a watched message as text starts with its chat id");
-    check(checks, str_ends_with(cli_format_message(arena, &received, S("Ola"), false, false), S("\tOla\t(no text)\n")),
+    check(checks, str_ends_with(cli_format_message(arena, &named, false, false), S("\tOla\t(no text)\n")),
           "a message as text shows the contact name instead of the handle");
 
     String photo[] = { S("/a/photo.heic") };
     Message with_photo = { .id = 11, .chat_id = 2, .text = S("Look"), .attachments = { photo, 1, 1 } };
-    check(checks, str_ends_with(cli_format_message(arena, &with_photo, (String){ 0 }, false, false), S("\tLook /a/photo.heic\n")),
+    check(checks, str_ends_with(cli_format_message(arena, &with_photo, false, false), S("\tLook /a/photo.heic\n")),
           "a message as text ends with its attachment paths");
-    check(checks, str_contains(cli_format_message(arena, &with_photo, (String){ 0 }, true, false),
+    check(checks, str_contains(cli_format_message(arena, &with_photo, true, false),
                                S("\"attachments\":[\"/a/photo.heic\"]")),
           "a message as JSON lists its attachment paths");
+
+    Reaction love = { .emoji = S("❤️"), .sender = S("+4700000001"), .sender_name = S("Ola") };
+    Message edited = { .text = S("Fixed"), .edited = true, .reactions = &love, .reaction_count = 1 };
+    check(checks, str_ends_with(cli_format_message(arena, &edited, false, false), S("\tFixed (edited) [❤️ Ola]\n")),
+          "an edited message as text is marked, with its tapbacks after it");
+    Message unsent = { .unsent = true };
+    check(checks, str_ends_with(cli_format_message(arena, &unsent, false, false), S("\t(unsent)\n")),
+          "an unsent message as text says so");
+    Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .text = S("New") };
+    check(checks, str_ends_with(cli_format_message(arena, &tapback, false, false), S("\treacted 👍 to “New”\n")),
+          "a tapback as text names the message it reacts to");
 }
 
 int main(void)

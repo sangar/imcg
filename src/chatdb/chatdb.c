@@ -27,18 +27,40 @@ static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name,
 
 static const char CHAT_GUID_SQL[] = "SELECT guid FROM chat WHERE display_name = ? ORDER BY ROWID DESC LIMIT 1";
 
-// Reactions (tapbacks) are rows of their own with associated_message_type set.
+// Tapbacks are message rows of their own. associated_message_type is 2000 to
+// 2006 for adding one and 3000 to 3006 for taking it back, and
+// associated_message_guid names the message as "p:<part>/<guid>" or "bp:<guid>".
+enum { REACTION_ADDED = 2000, REACTION_REMOVED = 3000, REACTION_KINDS = 7, REACTION_CUSTOM_EMOJI = 6 };
+static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "👎", "😂", "‼️", "❓", "" };
+
+#define TARGET_GUID                                                                                            \
+    " CASE WHEN instr(m.associated_message_guid, '/') > 0"                                                     \
+    " THEN substr(m.associated_message_guid, instr(m.associated_message_guid, '/') + 1)"                       \
+    " ELSE substr(m.associated_message_guid, instr(m.associated_message_guid, ':') + 1) END"
+
+// The columns read_messages expects; m is the message, t the message a tapback reacts to.
 #define MESSAGE_SELECT                                                                                         \
     "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody,"         \
     " (SELECT group_concat(a.filename, char(10)) FROM message_attachment_join maj"                            \
-    "  JOIN attachment a ON a.ROWID = maj.attachment_id WHERE maj.message_id = m.ROWID)"                      \
+    "  JOIN attachment a ON a.ROWID = maj.attachment_id WHERE maj.message_id = m.ROWID),"                     \
+    " COALESCE(m.date_edited, 0) != 0, COALESCE(m.date_retracted, 0) != 0,"                                    \
+    " (SELECT group_concat(r.associated_message_type || char(9) || r.is_from_me || char(9)"                    \
+    "   || COALESCE(rh.id, '') || char(9) || COALESCE(r.associated_message_emoji, ''), char(10) ORDER BY r.date)"\
+    "  FROM message r LEFT JOIN handle rh ON rh.ROWID = r.handle_id"                                           \
+    "  WHERE r.associated_message_guid IN ('p:0/' || m.guid, 'bp:' || m.guid)),"                                                                      \
+    " m.associated_message_type, COALESCE(m.associated_message_emoji, ''), t.text, t.attributedBody"           \
     " FROM message m"                                                                                          \
     " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"                                                  \
     " LEFT JOIN handle h ON h.ROWID = m.handle_id"                                                             \
-    " WHERE m.associated_message_type = 0"
+    " LEFT JOIN message t ON m.associated_message_type != 0 AND t.guid =" TARGET_GUID
 
-static const char HISTORY_SQL[] = MESSAGE_SELECT " AND cmj.chat_id = ? ORDER BY m.date DESC, m.ROWID DESC LIMIT ?";
-static const char MESSAGES_AFTER_SQL[] = MESSAGE_SELECT " AND m.ROWID > ? ORDER BY m.ROWID LIMIT ?";
+static const char HISTORY_SQL[] =
+    MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id = ?"
+                   " ORDER BY m.date DESC, m.ROWID DESC LIMIT ?";
+static const char MESSAGES_AFTER_SQL[] =
+    MESSAGE_SELECT " WHERE (m.associated_message_type IN (0, 2000, 2001, 2002, 2003, 2004, 2005, 2006,"
+                   " 3000, 3001, 3002, 3003, 3004, 3005, 3006))"
+                   " AND m.ROWID > ? ORDER BY m.ROWID LIMIT ?";
 static const char LAST_MESSAGE_ID_SQL[] = "SELECT COALESCE(MAX(ROWID), 0) FROM message";
 
 static int64_t apple_date_to_unix(int64_t date)
@@ -76,11 +98,11 @@ static StringList attachment_paths(Arena *arena, String home, String filenames)
 
 // message_text prefers the text column; newer messages leave it empty and keep
 // the body in attributedBody. A body that does not decode reads as no text.
-static String message_text(Arena *arena, sqlite3_stmt *statement)
+static String message_text(Arena *arena, sqlite3_stmt *statement, int text_column, int body_column)
 {
-    String text = column_text(arena, statement, 5);
+    String text = column_text(arena, statement, text_column);
     String decoded;
-    if (text.len == 0 && typedstream_text(column_blob(statement, 6), &decoded, nullptr) == ERR_OK) {
+    if (text.len == 0 && typedstream_text(column_blob(statement, body_column), &decoded, nullptr) == ERR_OK) {
         text = decoded;
     }
     return str_trim(str_replace_all(arena, text, S(ATTACHMENT_MARK), S("")));
@@ -182,6 +204,42 @@ Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err 
     return ERR_OK;
 }
 
+static String reaction_emoji(int kind, String custom)
+{
+    return kind == REACTION_CUSTOM_EMOJI ? custom : S(REACTION_EMOJI[kind]);
+}
+
+// reactions_now replays rows of "type\tfrom_me\thandle\temoji", oldest first,
+// so a tapback taken back, or replaced by the same person's next one, is gone.
+static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_t *count)
+{
+    StringList lines = strlist_from_lines(arena, rows);
+    Reaction *items = arena_push(arena, (lines.count + 1) * sizeof *items);
+    size_t n = 0;
+    for (size_t i = 0; i < lines.count; i++) {
+        StringList fields = str_split(arena, lines.items[i], '\t');
+        int64_t type;
+        if (fields.count != 4 || !str_parse_i64(fields.items[0], &type)) {
+            continue;
+        }
+        Reaction reaction = { .from_me = str_equal(fields.items[1], S("1")) };
+        reaction.sender = reaction.from_me ? (String){ 0 } : fields.items[2];
+        for (size_t j = 0; j < n; j++) {
+            if (items[j].from_me == reaction.from_me && str_equal(items[j].sender, reaction.sender)) {
+                items[j] = items[--n];
+                break;
+            }
+        }
+        int64_t kind = type - REACTION_ADDED;
+        if (kind >= 0 && kind < REACTION_KINDS) {
+            reaction.emoji = reaction_emoji((int)kind, fields.items[3]);
+            items[n++] = reaction;
+        }
+    }
+    *reactions = items;
+    *count = n;
+}
+
 // read_messages steps statement, bound by the caller, into messages, and finalizes it.
 [[nodiscard]] static Error read_messages(ChatDb *db, Arena *arena, sqlite3_stmt *statement, Message **messages,
                                          size_t *count, Err *err)
@@ -194,15 +252,26 @@ Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err 
     while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
         items = arena_grow(arena, items, &capacity, n, sizeof *items);
         bool from_me = sqlite3_column_int(statement, 3) != 0;
-        items[n++] = (Message){
+        Message *message = &items[n++];
+        *message = (Message){
             .id = sqlite3_column_int64(statement, 0),
             .chat_id = sqlite3_column_int64(statement, 1),
             .sent_unix = apple_date_to_unix(sqlite3_column_int64(statement, 2)),
             .from_me = from_me,
             .sender = from_me ? (String){ 0 } : column_text(arena, statement, 4),
-            .text = message_text(arena, statement),
+            .text = message_text(arena, statement, 5, 6),
             .attachments = attachment_paths(arena, home, column_text(arena, statement, 7)),
+            .edited = sqlite3_column_int(statement, 8) != 0,
+            .unsent = sqlite3_column_int(statement, 9) != 0,
         };
+        reactions_now(arena, column_text(arena, statement, 10), &message->reactions, &message->reaction_count);
+        int type = sqlite3_column_int(statement, 11);
+        if (type >= REACTION_ADDED) {
+            message->removed = type >= REACTION_REMOVED;
+            int kind = type - (message->removed ? REACTION_REMOVED : REACTION_ADDED);
+            message->reaction = reaction_emoji(kind, column_text(arena, statement, 12));
+            message->text = message_text(arena, statement, 13, 14);
+        }
     }
     sqlite3_finalize(statement);
     if (status != SQLITE_DONE) {

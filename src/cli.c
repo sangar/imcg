@@ -129,7 +129,21 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
     return str_builder_finish(&line);
 }
 
-String cli_format_message(Arena *arena, const Message *message, String sender_name, bool json, bool with_chat)
+static String person(const Reaction *reaction)
+{
+    return reaction->from_me ? S("me") : reaction->sender_name.len > 0 ? reaction->sender_name : reaction->sender;
+}
+
+static void json_append_nullable(StringBuilder *builder, String s)
+{
+    if (s.len > 0) {
+        json_append_quoted(builder, s);
+    } else {
+        str_builder_append(builder, S("null"));
+    }
+}
+
+String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat)
 {
     StringBuilder line = str_builder_create(arena, 256);
     if (json) {
@@ -137,17 +151,9 @@ String cli_format_message(Arena *arena, const Message *message, String sender_na
                                   (long long)message->chat_id);
         append_date(&line, message->sent_unix, true);
         str_builder_append_format(&line, "\",\"from_me\":%s,\"sender\":", message->from_me ? "true" : "false");
-        if (message->from_me) {
-            str_builder_append(&line, S("null"));
-        } else {
-            json_append_quoted(&line, message->sender);
-        }
+        json_append_nullable(&line, message->sender);
         str_builder_append(&line, S(",\"sender_name\":"));
-        if (sender_name.len > 0) {
-            json_append_quoted(&line, sender_name);
-        } else {
-            str_builder_append(&line, S("null"));
-        }
+        json_append_nullable(&line, message->sender_name);
         str_builder_append(&line, S(",\"text\":"));
         json_append_quoted(&line, message->text);
         str_builder_append(&line, S(",\"attachments\":["));
@@ -155,7 +161,21 @@ String cli_format_message(Arena *arena, const Message *message, String sender_na
             str_builder_append(&line, i == 0 ? S("") : S(","));
             json_append_quoted(&line, message->attachments.items[i]);
         }
-        str_builder_append(&line, S("]}\n"));
+        str_builder_append_format(&line, "],\"edited\":%s,\"unsent\":%s,\"reactions\":[",
+                                  message->edited ? "true" : "false", message->unsent ? "true" : "false");
+        for (size_t i = 0; i < message->reaction_count; i++) {
+            const Reaction *reaction = &message->reactions[i];
+            str_builder_append(&line, i == 0 ? S("{\"emoji\":") : S(",{\"emoji\":"));
+            json_append_quoted(&line, reaction->emoji);
+            str_builder_append(&line, S(",\"sender\":"));
+            json_append_nullable(&line, reaction->sender);
+            str_builder_append(&line, S(",\"sender_name\":"));
+            json_append_nullable(&line, reaction->sender_name);
+            str_builder_append(&line, S("}"));
+        }
+        str_builder_append(&line, S("],\"reaction\":"));
+        json_append_nullable(&line, message->reaction);
+        str_builder_append_format(&line, ",\"removed\":%s}\n", message->removed ? "true" : "false");
         return str_builder_finish(&line);
     }
     if (with_chat) {
@@ -163,15 +183,37 @@ String cli_format_message(Arena *arena, const Message *message, String sender_na
     }
     append_date(&line, message->sent_unix, false);
     str_builder_append_char(&line, '\t');
-    str_builder_append(&line, message->from_me            ? S("me")
-                                : sender_name.len > 0 ? sender_name
-                                                      : message->sender);
+    Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
+    str_builder_append(&line, person(&sender));
     str_builder_append_char(&line, '\t');
+    if (message->reaction.len > 0) {
+        str_builder_append_format(&line, "%s %.*s %s “%.*s”\n", message->removed ? "removed" : "reacted",
+                                  (int)message->reaction.len, message->reaction.data,
+                                  message->removed ? "from" : "to", (int)message->text.len, message->text.data);
+        return str_builder_finish(&line);
+    }
     StringList parts = { 0 };
+    if (message->unsent) {
+        strlist_push(arena, &parts, S("(unsent)"));
+    }
     if (message->text.len > 0) {
         strlist_push(arena, &parts, message->text);
     }
     strlist_push_all(arena, &parts, message->attachments);
+    if (message->edited && !message->unsent) {
+        strlist_push(arena, &parts, S("(edited)"));
+    }
+    if (message->reaction_count > 0) {
+        StringBuilder reactions = str_builder_create(arena, 64);
+        for (size_t i = 0; i < message->reaction_count; i++) {
+            str_builder_append(&reactions, i == 0 ? S("[") : S(", "));
+            str_builder_append(&reactions, message->reactions[i].emoji);
+            str_builder_append_char(&reactions, ' ');
+            str_builder_append(&reactions, person(&message->reactions[i]));
+        }
+        str_builder_append_char(&reactions, ']');
+        strlist_push(arena, &parts, str_builder_finish(&reactions));
+    }
     str_builder_append(&line, parts.count > 0 ? str_join(arena, parts, S(" ")) : S("(no text)"));
     str_builder_append_char(&line, '\n');
     return str_builder_finish(&line);

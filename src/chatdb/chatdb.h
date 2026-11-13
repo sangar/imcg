@@ -20,17 +20,39 @@ typedef struct Chat {
     int64_t last_message_unix;
 } Chat;
 
-// Message is one message, without reactions. sender is empty when from_me.
-// text is empty for a message with no text, such as a lone attachment.
-// attachments are the full paths of its files under ~/Library/Messages/Attachments.
+// Reaction is one tapback on a message: emoji is ❤️, 👍, 👎, 😂, ‼️, ❓ or the
+// emoji picked. sender is empty when from_me; sender_name is left for the caller.
+typedef struct Reaction {
+    String emoji;
+    bool from_me;
+    String sender;
+    String sender_name;
+} Reaction;
+
+// Message is one message. sender is empty when from_me, and sender_name is
+// left for the caller to fill in. text is empty for a message with no text,
+// such as a lone attachment or an unsent one. attachments are the full paths
+// of its files under ~/Library/Messages/Attachments. reactions are the tapbacks
+// it has now.
+//
+// When reaction is set, the row is a tapback instead, as `watch` reports it:
+// text is the text of the message reacted to, and removed means the tapback
+// was taken back.
 typedef struct Message {
     int64_t id;
     int64_t chat_id;
     int64_t sent_unix;
     bool from_me;
     String sender;
+    String sender_name;
     String text;
     StringList attachments;
+    bool edited;
+    bool unsent;
+    Reaction *reactions;
+    size_t reaction_count;
+    String reaction;
+    bool removed;
 } Message;
 
 // chatdb_default_path is ~/Library/Messages/chat.db, in arena.

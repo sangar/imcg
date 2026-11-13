@@ -8,7 +8,7 @@ Checked on 2026-11-13
 
 ## Focus
 
-The POC passed on 13 November. Next are edited and unsent messages, then tapbacks, which the TUI waits on.
+The POC passed on 13 November. Everything the TUI waits on is done. Next is picking from [Later](#later).
 
 ## Principles
 
@@ -93,17 +93,21 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 - [x] **Attachments** listed with their full path after the text in `history` and `watch`, and as `attachments` in JSON, done on 13 November. The U+FFFC placeholder Messages puts in the text is left out.
 
+## Edited, unsent and tapbacks
+
+- [x] **Edited and unsent messages** marked `(edited)` and `(unsent)` in `history` and `watch`, from `date_edited` and `date_retracted`, and as `edited` and `unsent` in JSON, done on 13 November.
+- [x] **Tapbacks** shown after the message they react to in `history`, replayed so one taken back or replaced is gone, and reported as they happen by `watch`, done on 13 November. Only tapbacks on a message's first part are matched.
+
 ## Feature ideas
 
 The bar is [imsg](https://github.com/steipete/imsg): everything it does without private frameworks is listed here, by value for the complexity it adds.
 
 ### Worth doing soon
 
-- **Edited and unsent messages** shown as such in `history` and `watch`. macOS 13 and later keep edits in `message_summary_info` and mark unsent ones with `date_retracted`.
+Nothing yet; pick from Later.
 
 ### Later
 
-- **Tapbacks** shown on the message they react to, in `history` and as events in `watch`.
 - **Send a file** with `send --file`, through the same AppleScript `send` that takes a POSIX file.
 - **Send a tapback.** imsg does it through Automation alone, without private frameworks; check how before planning it.
 - **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
