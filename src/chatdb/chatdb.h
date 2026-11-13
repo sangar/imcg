@@ -20,6 +20,7 @@ typedef struct Chat {
 // text is empty for a message with no text, such as a lone attachment.
 typedef struct Message {
     int64_t id;
+    int64_t chat_id;
     int64_t sent_unix;
     bool from_me;
     String sender;
@@ -40,3 +41,11 @@ void chatdb_close(ChatDb *db);
 // chatdb_history lists the latest limit messages of chat_id, oldest first, in arena.
 [[nodiscard]] Error chatdb_history(ChatDb *db, Arena *arena, int64_t chat_id, size_t limit, Message **messages,
                                    size_t *count, Err *err);
+
+// chatdb_last_message_id is the highest message ROWID, 0 for none.
+[[nodiscard]] Error chatdb_last_message_id(ChatDb *db, int64_t *id, Err *err);
+
+// chatdb_messages_after lists up to limit messages with an id above after_id,
+// in every chat, oldest first, in arena.
+[[nodiscard]] Error chatdb_messages_after(ChatDb *db, Arena *arena, int64_t after_id, size_t limit,
+                                          Message **messages, size_t *count, Err *err);

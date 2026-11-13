@@ -4,14 +4,17 @@
 #include <time.h>
 
 #include "mc/core/base.h"
+#include "mc/platform/platform.h"
 
 #include "chatdb/chatdb.c"
 #include "typedstream.c"
+#include "watch_cmd.c"
 
 enum { CHATS_SHOWN = 20, MESSAGES_SHOWN = 50, DATE_LEN = 32 };
 
 static const char USAGE[] = "usage: imcg chats\n"
-                            "       imcg history <chat-id>\n";
+                            "       imcg history <chat-id>\n"
+                            "       imcg watch\n";
 
 static void format_date(int64_t unix_seconds, char out[DATE_LEN])
 {
@@ -25,6 +28,15 @@ static int fail(const Err *err)
 {
     fprintf(stderr, "imcg: %s\n", err->msg);
     return 1;
+}
+
+static void print_message(const Message *message)
+{
+    char date[DATE_LEN];
+    format_date(message->sent_unix, date);
+    String sender = message->from_me ? S("me") : message->sender;
+    String text = message->text.len > 0 ? message->text : S("(no text)");
+    printf("%s\t%.*s\t%.*s\n", date, (int)sender.len, sender.data, (int)text.len, text.data);
 }
 
 static int print_chats(ChatDb *db, Arena *arena)
@@ -60,20 +72,42 @@ static int print_history(ChatDb *db, Arena *arena, int64_t chat_id)
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
-        char date[DATE_LEN];
-        format_date(messages[i].sent_unix, date);
-        String sender = messages[i].from_me ? S("me") : messages[i].sender;
-        String text = messages[i].text.len > 0 ? messages[i].text : S("(no text)");
-        printf("%s\t%.*s\t%.*s\n", date, (int)sender.len, sender.data, (int)text.len, text.data);
+        print_message(&messages[i]);
     }
     return 0;
+}
+
+// print_new_messages runs until interrupted, printing each new message with its chat id.
+static int print_new_messages(ChatDb *db, Arena *arena)
+{
+    MessageWatch watch;
+    Err err;
+    if (message_watch_open(db, &watch, &err) != ERR_OK) {
+        return fail(&err);
+    }
+    for (;;) {
+        clock_sleep_ms(WATCH_POLL_MS);
+        ArenaMark mark = arena_mark(arena);
+        Message *messages;
+        size_t count;
+        if (message_watch_next(&watch, arena, &messages, &count, &err) != ERR_OK) {
+            return fail(&err);
+        }
+        for (size_t i = 0; i < count; i++) {
+            printf("%lld\t", (long long)messages[i].chat_id);
+            print_message(&messages[i]);
+        }
+        fflush(stdout);
+        arena_release(mark);
+    }
 }
 
 int main(int argc, char **argv)
 {
     bool chats = argc == 2 && strcmp(argv[1], "chats") == 0;
     bool history = argc == 3 && strcmp(argv[1], "history") == 0;
-    if (!chats && !history) {
+    bool watch = argc == 2 && strcmp(argv[1], "watch") == 0;
+    if (!chats && !history && !watch) {
         fputs(USAGE, stderr);
         return 2;
     }
@@ -89,7 +123,9 @@ int main(int argc, char **argv)
         arena_destroy(arena);
         return fail(&err);
     }
-    int status = chats ? print_chats(db, arena) : print_history(db, arena, chat_id);
+    int status = chats     ? print_chats(db, arena)
+                 : history ? print_history(db, arena, chat_id)
+                           : print_new_messages(db, arena);
     chatdb_close(db);
     arena_destroy(arena);
     return status;

@@ -7,6 +7,7 @@
 #include "../src/chatdb/chatdb.c"
 #include "../src/chatdb/fixture.c"
 #include "../src/typedstream.c"
+#include "../src/watch_cmd.c"
 
 typedef struct Checks {
     size_t run;
@@ -150,6 +151,33 @@ static void unreadable_database_explains_itself(Checks *checks, Arena *arena)
           "a database that cannot be read gives the Full Disk Access hint");
 }
 
+static void new_messages_are_watched(Checks *checks, Arena *arena)
+{
+    const char *path = "out/watch.db";
+    ChatDbFixture *writer = open_fixture(arena, path);
+    ChatDb *db;
+    MessageWatch watch;
+    bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
+                  message_watch_open(db, &watch, nullptr) == ERR_OK;
+    check(checks, opened && watch.last_id == 4, "watching starts after the newest message");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 2, .text = "New", .handle = 2, .seconds = 500 });
+    chatdb_fixture_add(writer, (FixtureMessage){
+                                   .id = 6, .chat = 2, .text = "Liked “New”", .handle = 1, .seconds = 501, .reaction = 2001 });
+    Message *messages = NULL;
+    size_t count = 0;
+    bool read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 5 && messages[0].chat_id == 2,
+          "a new message is reported with its chat, and its reaction is not");
+
+    read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 0, "a message is reported once");
+    if (opened) {
+        chatdb_close(db);
+    }
+    chatdb_fixture_close(writer);
+}
+
 int main(void)
 {
     Arena *arena = arena_create(0);
@@ -159,6 +187,7 @@ int main(void)
     chats_are_listed(&checks, arena);
     history_is_read(&checks, arena);
     unreadable_database_explains_itself(&checks, arena);
+    new_messages_are_watched(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);
     return checks.failed == 0 ? 0 : 1;
