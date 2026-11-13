@@ -5,6 +5,10 @@
 // Messages.app can take a while to launch before it answers.
 enum { SEND_TIMEOUT_MS = 30000 };
 
+static const char SEND_TO_CHAT_SCRIPT[] = "on run argv\n"
+                                          "    tell application \"Messages\" to send (item 2 of argv) to chat id (item 1 of argv)\n"
+                                          "end run\n";
+
 static const char SEND_SCRIPT[] = "on run argv\n"
                                   "    tell application \"Messages\"\n"
                                   "        set targetService to 1st account whose service type = iMessage\n"
@@ -44,6 +48,19 @@ static const char AUTOMATION_HINT[] =
     return ERR_OK;
 }
 
+bool recipient_is_handle(String to)
+{
+    if (str_contains(to, S("@"))) {
+        return true;
+    }
+    for (size_t i = 0; i < to.len; i++) {
+        if (!strchr("+0123456789 -()", to.data[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Error message_send(Arena *arena, String to, String text, Err *err)
 {
     if (to.len == 0 || text.len == 0) {
@@ -54,4 +71,16 @@ Error message_send(Arena *arena, String to, String text, Err *err)
     strlist_push(arena, &arguments, text);
     String output;
     return run_applescript(arena, SEND_SCRIPT, arguments, &output, err);
+}
+
+Error message_send_to_chat(Arena *arena, String chat_guid, String text, Err *err)
+{
+    if (text.len == 0) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "a text is needed");
+    }
+    StringList arguments = { 0 };
+    strlist_push(arena, &arguments, chat_guid);
+    strlist_push(arena, &arguments, text);
+    String output;
+    return run_applescript(arena, SEND_TO_CHAT_SCRIPT, arguments, &output, err);
 }

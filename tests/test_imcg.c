@@ -105,6 +105,12 @@ static void chats_are_listed(Checks *checks, Arena *arena)
     check(checks, listed && count == 2 && str_equal(chats[0].name, S("+4700000001")),
           "a chat without a display name shows its handle");
     check(checks, listed && count == 2 && str_equal(chats[1].name, S("Hiking")), "a named chat shows its name");
+    String guid = { 0 };
+    check(checks, opened && chatdb_chat_guid(db, arena, S("Hiking"), &guid, nullptr) == ERR_OK &&
+                      str_equal(guid, S("iMessage;+;chat42")),
+          "a named chat is found by its name");
+    check(checks, opened && chatdb_chat_guid(db, arena, S("Nobody"), &guid, nullptr) == ERR_NOT_FOUND,
+          "an unknown chat name is not found");
     check(checks, listed && count == 2 && chats[0].last_message_unix == APPLE_EPOCH_UNIX + 300,
           "the last message date is in Unix seconds");
     if (opened) {
@@ -210,6 +216,10 @@ static void sending_passes_text_as_data(Checks *checks, Arena *arena)
     check(checks, error == ERR_PLATFORM && strstr(err.msg, "no such buddy") != NULL, "an AppleScript error is passed on");
 
     check(checks, message_send(arena, S(""), S("x"), nullptr) == ERR_INVALID_ARGUMENT, "a recipient is required");
+    check(checks,
+          recipient_is_handle(S("+47 000 00 001")) && recipient_is_handle(S("a@b.no")) &&
+              !recipient_is_handle(S("Hiking")),
+          "a chat name is not a handle");
     check(checks, message_send(arena, S("+4700000001"), S(""), nullptr) == ERR_INVALID_ARGUMENT, "a text is required");
 }
 

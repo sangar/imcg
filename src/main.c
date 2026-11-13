@@ -72,12 +72,30 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Options *options)
     }
 }
 
-// send_message needs no chat.db, so it works without Full Disk Access.
+[[nodiscard]] static Error send_to_named_chat(Arena *arena, const Options *options, Err *err)
+{
+    ChatDb *db;
+    Error error = chatdb_open(arena, chatdb_default_path(arena), &db, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    String guid;
+    error = chatdb_chat_guid(db, arena, options->to, &guid, err);
+    chatdb_close(db);
+    if (error != ERR_OK) {
+        return error;
+    }
+    return message_send_to_chat(arena, guid, options->text, err);
+}
+
+// Sending to a handle needs no chat.db, so it works without Full Disk Access.
+// A name is a named chat, and Messages would take it for a new handle.
 static int send_message(const Options *options)
 {
     Arena *arena = arena_create(0);
     Err err;
-    Error error = message_send(arena, options->to, options->text, &err);
+    Error error = recipient_is_handle(options->to) ? message_send(arena, options->to, options->text, &err)
+                                                   : send_to_named_chat(arena, options, &err);
     arena_destroy(arena);
     return error == ERR_OK ? 0 : fail(&err);
 }

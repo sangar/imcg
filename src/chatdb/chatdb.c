@@ -22,6 +22,8 @@ static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name,
                                 " JOIN message m ON m.ROWID = cmj.message_id"
                                 " GROUP BY c.ROWID ORDER BY 3 DESC LIMIT ?";
 
+static const char CHAT_GUID_SQL[] = "SELECT guid FROM chat WHERE display_name = ? ORDER BY ROWID DESC LIMIT 1";
+
 // Reactions (tapbacks) are rows of their own with associated_message_type set.
 #define MESSAGE_SELECT                                                                                         \
     "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody"          \
@@ -136,6 +138,28 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
     }
     *chats = items;
     *count = n;
+    return ERR_OK;
+}
+
+Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err *err)
+{
+    sqlite3_stmt *statement;
+    Error error = prepare(db, CHAT_GUID_SQL, sizeof CHAT_GUID_SQL, &statement, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    sqlite3_bind_text(statement, 1, name.data, (int)name.len, SQLITE_TRANSIENT);
+    int status = sqlite3_step(statement);
+    if (status == SQLITE_ROW) {
+        *guid = column_text(arena, statement, 0);
+    }
+    sqlite3_finalize(statement);
+    if (status == SQLITE_DONE) {
+        return err_set(err, ERR_NOT_FOUND, "no chat named '%.*s' in Messages", (int)name.len, name.data);
+    }
+    if (status != SQLITE_ROW) {
+        return sqlite_error(db, err, "cannot find chat");
+    }
     return ERR_OK;
 }
 
