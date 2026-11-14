@@ -1,6 +1,7 @@
 #include "send.h"
 
 #include "mc/platform/platform.h"
+#include "mc/text/path.h"
 
 // Messages.app can take a while to launch before it answers.
 enum { SEND_TIMEOUT_MS = 30000 };
@@ -19,7 +20,7 @@ static const char SEND_SCRIPT[] = "on run argv\n"
 
 static const char *const CONTENT_SCRIPT[] = {
     [CONTENT_TEXT] = "(item 2 of argv)",
-    [CONTENT_FILE] = "(POSIX file (item 2 of argv))",
+    [CONTENT_FILE] = "(POSIX file (item 2 of argv) as alias)",
 };
 
 // osascript's error for an Apple event the user has not allowed.
@@ -67,8 +68,44 @@ bool recipient_is_handle(String to)
     return true;
 }
 
+enum { STAGED_NAME_BYTES = 8 };
+
+// stage_attachment copies the file at path into a fresh directory under root,
+// keeping its name, and gives the copy's path. Messages sends a file it cannot
+// read, such as one on the Desktop, as a generic file without its contents,
+// so it gets a copy under its own Attachments directory, as imsg does. The copy
+// stays: Messages uploads it after send returns.
+[[nodiscard]] static Error stage_attachment(Arena *arena, String path, String root, String *staged, Err *err)
+{
+    unsigned char name[STAGED_NAME_BYTES];
+    String contents;
+    Error error = random_bytes(name, sizeof name, err);
+    if (error == ERR_OK) {
+        error = file_read_all(arena, path, &contents, err);
+    }
+    if (error != ERR_OK) {
+        return error;
+    }
+    StringBuilder dir = str_builder_create(arena, 2 * sizeof name);
+    for (size_t i = 0; i < sizeof name; i++) {
+        str_builder_append_format(&dir, "%02x", name[i]);
+    }
+    String directory = path_join(arena, path_absolute(arena, root), str_builder_finish(&dir));
+    error = dir_create_all(directory, 0700, err);
+    if (error != ERR_OK) {
+        return error;
+    }
+    *staged = path_join(arena, directory, path_base(path));
+    return file_write_all(*staged, contents, 0600, err);
+}
+
+static String attachments_root(Arena *arena)
+{
+    return path_join(arena, env_home(arena), S("Library/Messages/Attachments/imcg"));
+}
+
 // prepare_content checks content and gives it as the script's second argument:
-// a text as written, a file as its absolute path, which POSIX file needs.
+// a text as written, a file as the path of its staged copy.
 [[nodiscard]] static Error prepare_content(Arena *arena, Content kind, String content, String *argument, Err *err)
 {
     if (content.len == 0) {
@@ -86,8 +123,7 @@ bool recipient_is_handle(String to)
     if (!info.exists || info.is_dir) {
         return err_set(err, ERR_NOT_FOUND, "no file '%.*s'", (int)content.len, content.data);
     }
-    *argument = path_absolute(arena, content);
-    return ERR_OK;
+    return stage_attachment(arena, content, attachments_root(arena), argument, err);
 }
 
 [[nodiscard]] static Error send_content(Arena *arena, const char *script, String target, Content kind, String content,

@@ -274,11 +274,16 @@ static void sending_passes_text_as_data(Checks *checks, Arena *arena)
           "a missing file is not sent");
     check(checks, message_send(arena, S("+4700000001"), CONTENT_FILE, S("out"), nullptr) == ERR_NOT_FOUND,
           "a directory is not sent");
-    String argument;
+    String staged;
+    String original;
+    String copy;
     check(checks,
-          prepare_content(arena, CONTENT_FILE, S("README.md"), &argument, nullptr) == ERR_OK &&
-              path_is_absolute(argument) && str_ends_with(argument, S("/README.md")),
-          "a file is passed to Messages by its absolute path");
+          stage_attachment(arena, S("README.md"), S("out/staged"), &staged, nullptr) == ERR_OK &&
+              path_is_absolute(staged) && str_contains(staged, S("/out/staged/")) &&
+              str_ends_with(staged, S("/README.md")) &&
+              file_read_all(arena, S("README.md"), &original, nullptr) == ERR_OK &&
+              file_read_all(arena, staged, &copy, nullptr) == ERR_OK && str_equal(original, copy),
+          "a file is copied, with its name, to where Messages can read it");
 }
 
 static void watch_follows_one_chat(Checks *checks, Arena *arena)
