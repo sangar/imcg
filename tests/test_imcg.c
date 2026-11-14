@@ -547,6 +547,8 @@ static void tui_is_drawn(Checks *checks, Arena *arena)
     check(checks, str_starts_with(screen_row(screen, arena, 1), S("• Hiking")), "an unread chat is marked");
     check(checks, str_contains(screen_row(screen, arena, 6), S(" Ola Hei 👋")), "a message shows its sender and text");
     check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo")), "the newest message is at the bottom");
+    check(checks, str_contains(screen_row(screen, arena, 6), S("│ • ")) && str_contains(screen_row(screen, arena, 7), S("│   ")),
+          "a received message not yet read is marked, and mine is not");
     check(checks, str_contains(screen_row(screen, arena, 9), S("> Ok█")), "the input is on the last row");
 
     messages[1].read = true;

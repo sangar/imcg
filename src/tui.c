@@ -117,6 +117,7 @@ static void draw_chats(const Tui *tui, Screen *screen, Rect area)
 }
 
 // message_line is "HH:MM sender: body", the time dimmed and the sender bold,
+// after a gutter holding a bold dot for a received message not yet read, and
 // ending in a dimmed "read" when shows_read.
 static String message_line(Arena *arena, const Message *message, bool shows_read)
 {
@@ -128,8 +129,10 @@ static String message_line(Arena *arena, const Message *message, bool shows_read
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
     String who = cli_person(&sender);
     String body = cli_message_body(arena, message);
-    return str_format(arena, "\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", time_text, (int)who.len, who.data,
-                      (int)body.len, body.data, shows_read ? " \x1b[2mread\x1b[0m" : "");
+    bool unread = !message->from_me && !message->read && message->event == EVENT_NONE;
+    return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", unread ? "\x1b[1m•\x1b[0m " : "  ",
+                      time_text, (int)who.len, who.data, (int)body.len, body.data,
+                      shows_read ? " \x1b[2mread\x1b[0m" : "");
 }
 
 // last_sent is the index of the newest message from me, or message_count.
