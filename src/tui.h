@@ -13,8 +13,9 @@ enum { TUI_INPUT_CAPACITY = 4096 };
 
 // Tui is what the full-screen view shows: the chats on the left, the open
 // chat's messages on the right and the line being typed at the bottom.
-// unread marks chats with messages you have not read; opening one here clears
-// its mark only in memory, since imcg never writes chat.db.
+// unread marks chats with messages you have not read; moving to one clears its
+// mark, but not the chat shown at start, and only in memory, since imcg never
+// writes chat.db.
 typedef struct Tui {
     Chat *chats;
     bool *unread;

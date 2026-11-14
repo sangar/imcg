@@ -250,7 +250,6 @@ typedef struct View {
     if (tui->chat_count == 0) {
         return ERR_OK;
     }
-    tui->unread[tui->selected] = false;
     const Chat *chat = &tui->chats[tui->selected];
     Error error = chatdb_history(view->db, view->messages_arena, chat->ids, chat->id_count, MESSAGE_LIMIT,
                                  &tui->messages, &tui->message_count, err);
@@ -431,6 +430,9 @@ static TuiAction read_events(View *view)
             TuiAction action = read_events(view);
             if (action == TUI_QUIT) {
                 break;
+            }
+            if (action == TUI_OPEN_CHAT) {
+                view->tui.unread[view->tui.selected] = false;
             }
             if (action == TUI_OPEN_CHAT && (error = load_messages(view, err)) != ERR_OK) {
                 break;

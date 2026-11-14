@@ -116,7 +116,7 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 ## Read and unread
 
-- [x] **Unread counts and read marks** from `chat.db`, done on 14 November: `unread` on each chat and `read` on each message in JSON, where `read` on one of yours means the recipient read it, which needs their read receipts. The TUI marks chats with unread messages from the start, clears a mark when the chat is opened, only in memory, since imcg never writes `chat.db`, and puts "read" after your newest message once it is read. The text output of `chats` and `history` is unchanged.
+- [x] **Unread counts and read marks** from `chat.db`, done on 14 November: `unread` on each chat and `read` on each message in JSON, where `read` on one of yours means the recipient read it, which needs their read receipts. The TUI marks chats with unread messages from the start, clears a mark when you move to the chat, but not for the chat shown at start, only in memory, since imcg never writes `chat.db`, and puts "read" after your newest message once it is read. The text output of `chats` and `history` is unchanged.
 
 ## Merged chats
 
