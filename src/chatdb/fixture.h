@@ -28,6 +28,11 @@ typedef struct FixtureMessage {
     bool unsent;
     int64_t reacts_to;
     const char *emoji;
+    int item_type;
+    int share_status;
+    int group_action;
+    const char *group_title;
+    int64_t other_handle;
 } FixtureMessage;
 
 // chatdb_fixture_open creates path in WAL mode with handles 1 and 2, the

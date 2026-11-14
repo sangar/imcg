@@ -171,6 +171,28 @@ static void history_is_read(Checks *checks, Arena *arena)
     check(checks, read && count == 6 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("🎉")) &&
                       str_equal(messages[0].reactions[0].sender, S("friend@example.com")),
           "a tapback taken back is gone, and a custom one shows its emoji");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 11, .chat = 1, .seconds = 1000, .from_me = true, .item_type = 4 });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 12, .chat = 1, .handle = 1, .seconds = 1100, .item_type = 4,
+                                                 .share_status = 1 });
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 8 && messages[6].event == EVENT_LOCATION_STARTED &&
+                      messages[7].event == EVENT_LOCATION_STOPPED,
+          "starting and stopping sharing location are marked");
+
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 13, .chat = 1, .seconds = 1200, .from_me = true, .item_type = 1,
+                                                 .other_handle = 2 });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 14, .chat = 1, .handle = 1, .seconds = 1300, .item_type = 2,
+                                                 .group_title = "Trip" });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 15, .chat = 1, .handle = 1, .seconds = 1400, .item_type = 3,
+                                                 .group_action = 2 });
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 3, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 3 && messages[0].event == EVENT_MEMBER_ADDED &&
+                      str_equal(messages[0].member, S("friend@example.com")),
+          "adding someone to a group names who");
+    check(checks, read && count == 3 && messages[1].event == EVENT_GROUP_RENAMED && str_equal(messages[1].group_title, S("Trip")),
+          "renaming a group gives the new name");
+    check(checks, read && count == 3 && messages[2].event == EVENT_GROUP_PHOTO_REMOVED, "removing the group photo is marked");
     if (opened) {
         chatdb_close(db);
     }
@@ -518,7 +540,8 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           str_equal(cli_format_message(arena, &mine, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
                       "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[],\"edited\":false,\"unsent\":false,"
-                      "\"reactions\":[],\"reaction\":null,\"removed\":false}\n")),
+                      "\"reactions\":[],\"reaction\":null,\"removed\":false,\"event\":null,\"member\":null,"
+                      "\"member_name\":null,\"group_title\":null}\n")),
           "a sent message has a null sender and escaped text");
 
     Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
@@ -549,6 +572,12 @@ static void output_is_formatted(Checks *checks, Arena *arena)
     Message unsent = { .unsent = true };
     check(checks, str_ends_with(cli_format_message(arena, &unsent, false, false), S("\t(unsent)\n")),
           "an unsent message as text says so");
+    Message sharing = { .from_me = true, .event = EVENT_LOCATION_STARTED };
+    check(checks, str_ends_with(cli_format_message(arena, &sharing, false, false), S("\tstarted sharing location\n")),
+          "starting to share location as text says so");
+    Message added = { .from_me = true, .event = EVENT_MEMBER_ADDED, .member = S("+4700000001"), .member_name = S("Ola") };
+    check(checks, str_ends_with(cli_format_message(arena, &added, false, false), S("\tadded Ola to the group\n")),
+          "adding someone as text names them");
     Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .text = S("New") };
     check(checks, str_ends_with(cli_format_message(arena, &tapback, false, false), S("\treacted 👍 to “New”\n")),
           "a tapback as text names the message it reacts to");

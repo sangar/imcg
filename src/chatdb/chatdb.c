@@ -48,11 +48,45 @@ static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "�
     "   || COALESCE(rh.id, '') || char(9) || COALESCE(r.associated_message_emoji, ''), char(10) ORDER BY r.date)"\
     "  FROM message r LEFT JOIN handle rh ON rh.ROWID = r.handle_id"                                           \
     "  WHERE r.associated_message_guid IN ('p:0/' || m.guid, 'bp:' || m.guid)),"                                                                      \
-    " m.associated_message_type, COALESCE(m.associated_message_emoji, ''), t.text, t.attributedBody"           \
+    " m.associated_message_type, COALESCE(m.associated_message_emoji, ''), t.text, t.attributedBody,"          \
+    " m.item_type, m.share_status, m.group_action_type, COALESCE(m.group_title, ''), COALESCE(oh.id, '')"     \
     " FROM message m"                                                                                          \
     " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"                                                  \
     " LEFT JOIN handle h ON h.ROWID = m.handle_id"                                                             \
+    " LEFT JOIN handle oh ON oh.ROWID = m.other_handle"                                                             \
     " LEFT JOIN message t ON m.associated_message_type != 0 AND t.guid =" TARGET_GUID
+
+// item_type marks a system message; group_action_type and share_status say which kind.
+enum {
+    ITEM_MEMBER_CHANGE = 1,
+    ITEM_GROUP_RENAMED = 2,
+    ITEM_GROUP_ACTION = 3,
+    ITEM_LOCATION_SHARE = 4,
+    ITEM_AUDIO_KEPT = 5,
+    ITEM_FACETIME = 6,
+};
+
+static SystemEvent message_event(int item_type, int share_status, int group_action)
+{
+    switch (item_type) {
+    case ITEM_MEMBER_CHANGE:
+        return group_action == 1 ? EVENT_MEMBER_REMOVED : EVENT_MEMBER_ADDED;
+    case ITEM_GROUP_RENAMED:
+        return EVENT_GROUP_RENAMED;
+    case ITEM_GROUP_ACTION:
+        return group_action == 2 ? EVENT_GROUP_PHOTO_REMOVED
+             : group_action == 1 ? EVENT_GROUP_PHOTO_CHANGED
+                                 : EVENT_GROUP_LEFT;
+    case ITEM_LOCATION_SHARE:
+        return share_status != 0 ? EVENT_LOCATION_STOPPED : EVENT_LOCATION_STARTED;
+    case ITEM_AUDIO_KEPT:
+        return EVENT_AUDIO_KEPT;
+    case ITEM_FACETIME:
+        return EVENT_FACETIME;
+    default:
+        return EVENT_NONE;
+    }
+}
 
 static const char HISTORY_SQL[] =
     MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id IN (SELECT value FROM json_each(?))"
@@ -270,6 +304,10 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
             .edited = sqlite3_column_int(statement, 8) != 0,
             .unsent = sqlite3_column_int(statement, 9) != 0,
         };
+        message->event = message_event(sqlite3_column_int(statement, 15), sqlite3_column_int(statement, 16),
+                                       sqlite3_column_int(statement, 17));
+        message->group_title = column_text(arena, statement, 18);
+        message->member = column_text(arena, statement, 19);
         reactions_now(arena, column_text(arena, statement, 10), &message->reactions, &message->reaction_count);
         int type = sqlite3_column_int(statement, 11);
         if (type >= REACTION_ADDED) {

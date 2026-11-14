@@ -103,6 +103,10 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 - [x] **A full-screen TUI** (`imcg` with no arguments), done on 13 November: chats on the left with unread marks kept in memory, the open chat's last 300 messages on the right, an input line that sends on a worker thread, and updates every 250 ms. `src/tui.c` keeps update and draw pure and is tested by feeding keys and comparing screen rows. Older history beyond 300 messages and mouse support are not done.
 - [x] **Contact names voted across accounts:** the name with the most weight wins, since the same person often has cards in several accounts. An account weighs its number of cards, halved for each month since its database last changed, so the main account in use outvotes small and abandoned ones.
 
+## System messages
+
+- [x] **System messages** shown in `history`, `watch` and the TUI instead of an empty line: location sharing started or stopped, members added or removed, the group renamed, left or its photo changed, an audio message kept and FaceTime calls, and as `event`, `member`, `member_name` and `group_title` in JSON, done on 14 November.
+
 ## Merged chats
 
 - [x] **A person's chats merged,** done on 13 November: 1:1 chats by phone number over iMessage and SMS and by email show as one, as in Messages, in `chats`, `history`, `watch` and the TUI. Handles are the same person when a card holds both or cards share one; a number with no card still merges across services. Named and group chats stay apart. Sending goes to the newest of the merged chats.

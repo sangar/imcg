@@ -221,6 +221,7 @@ String contacts_chat_name(const Contacts *contacts, Arena *arena, const Chat *ch
 void contacts_name_people(const Contacts *contacts, Arena *arena, Message *message)
 {
     message->sender_name = contacts_name(contacts, arena, message->sender);
+    message->member_name = contacts_name(contacts, arena, message->member);
     for (size_t i = 0; i < message->reaction_count; i++) {
         message->reactions[i].sender_name = contacts_name(contacts, arena, message->reactions[i].sender);
     }

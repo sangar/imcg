@@ -36,11 +36,29 @@ typedef struct Reaction {
     String sender_name;
 } Reaction;
 
+// SystemEvent is what a system message, such as "You started sharing location",
+// tells instead of text.
+typedef enum SystemEvent {
+    EVENT_NONE,
+    EVENT_LOCATION_STARTED,
+    EVENT_LOCATION_STOPPED,
+    EVENT_MEMBER_ADDED,
+    EVENT_MEMBER_REMOVED,
+    EVENT_GROUP_RENAMED,
+    EVENT_GROUP_LEFT,
+    EVENT_GROUP_PHOTO_CHANGED,
+    EVENT_GROUP_PHOTO_REMOVED,
+    EVENT_AUDIO_KEPT,
+    EVENT_FACETIME,
+} SystemEvent;
+
 // Message is one message. sender is empty when from_me, and sender_name is
 // left for the caller to fill in. text is empty for a message with no text,
 // such as a lone attachment or an unsent one. attachments are the full paths
 // of its files under ~/Library/Messages/Attachments. reactions are the tapbacks
-// it has now.
+// it has now. event is set when the row is a system message instead: member
+// is who was added or removed, with member_name left for the caller, and
+// group_title is the group's new name.
 //
 // When reaction is set, the row is a tapback instead, as `watch` reports it:
 // text is the text of the message reacted to, and removed means the tapback
@@ -56,6 +74,10 @@ typedef struct Message {
     StringList attachments;
     bool edited;
     bool unsent;
+    SystemEvent event;
+    String member;
+    String member_name;
+    String group_title;
     Reaction *reactions;
     size_t reaction_count;
     String reaction;

@@ -144,6 +144,20 @@ static void json_append_nullable(StringBuilder *builder, String s)
     }
 }
 
+static const char *const EVENT_JSON[] = {
+    [EVENT_NONE] = "null",
+    [EVENT_LOCATION_STARTED] = "\"location_started\"",
+    [EVENT_LOCATION_STOPPED] = "\"location_stopped\"",
+    [EVENT_MEMBER_ADDED] = "\"member_added\"",
+    [EVENT_MEMBER_REMOVED] = "\"member_removed\"",
+    [EVENT_GROUP_RENAMED] = "\"group_renamed\"",
+    [EVENT_GROUP_LEFT] = "\"group_left\"",
+    [EVENT_GROUP_PHOTO_CHANGED] = "\"group_photo_changed\"",
+    [EVENT_GROUP_PHOTO_REMOVED] = "\"group_photo_removed\"",
+    [EVENT_AUDIO_KEPT] = "\"audio_kept\"",
+    [EVENT_FACETIME] = "\"facetime\"",
+};
+
 String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat)
 {
     StringBuilder line = str_builder_create(arena, 256);
@@ -176,7 +190,14 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
         }
         str_builder_append(&line, S("],\"reaction\":"));
         json_append_nullable(&line, message->reaction);
-        str_builder_append_format(&line, ",\"removed\":%s}\n", message->removed ? "true" : "false");
+        str_builder_append_format(&line, ",\"removed\":%s,\"event\":%s,\"member\":", message->removed ? "true" : "false",
+                                  EVENT_JSON[message->event]);
+        json_append_nullable(&line, message->member);
+        str_builder_append(&line, S(",\"member_name\":"));
+        json_append_nullable(&line, message->member_name);
+        str_builder_append(&line, S(",\"group_title\":"));
+        json_append_nullable(&line, message->group_title);
+        str_builder_append(&line, S("}\n"));
         return str_builder_finish(&line);
     }
     if (with_chat) {
@@ -192,12 +213,46 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
     return str_builder_finish(&line);
 }
 
+static String event_text(Arena *arena, const Message *message)
+{
+    Reaction member = { .sender = message->member, .sender_name = message->member_name };
+    String who = cli_person(&member);
+    switch (message->event) {
+    case EVENT_LOCATION_STARTED:
+        return S("started sharing location");
+    case EVENT_LOCATION_STOPPED:
+        return S("stopped sharing location");
+    case EVENT_MEMBER_ADDED:
+        return str_format(arena, "added %.*s to the group", (int)who.len, who.data);
+    case EVENT_MEMBER_REMOVED:
+        return str_format(arena, "removed %.*s from the group", (int)who.len, who.data);
+    case EVENT_GROUP_RENAMED:
+        return str_format(arena, "named the group “%.*s”", (int)message->group_title.len, message->group_title.data);
+    case EVENT_GROUP_LEFT:
+        return S("left the group");
+    case EVENT_GROUP_PHOTO_CHANGED:
+        return S("changed the group photo");
+    case EVENT_GROUP_PHOTO_REMOVED:
+        return S("removed the group photo");
+    case EVENT_AUDIO_KEPT:
+        return S("kept an audio message");
+    case EVENT_FACETIME:
+        return S("FaceTime call");
+    case EVENT_NONE:
+        break;
+    }
+    return S("");
+}
+
 String cli_message_body(Arena *arena, const Message *message)
 {
     if (message->reaction.len > 0) {
         return str_format(arena, "%s %.*s %s “%.*s”", message->removed ? "removed" : "reacted",
                           (int)message->reaction.len, message->reaction.data, message->removed ? "from" : "to",
                           (int)message->text.len, message->text.data);
+    }
+    if (message->event != EVENT_NONE) {
+        return event_text(arena, message);
     }
     StringList parts = { 0 };
     if (message->unsent) {
