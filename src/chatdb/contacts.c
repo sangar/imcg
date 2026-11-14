@@ -260,6 +260,7 @@ void contacts_merge_chats(const Contacts *contacts, Arena *arena, Chat *chats, s
         memcpy(ids + newer->id_count, chat.ids, chat.id_count * sizeof *ids);
         newer->ids = ids;
         newer->id_count += chat.id_count;
+        newer->unread_count += chat.unread_count;
     }
     *count = kept;
 }

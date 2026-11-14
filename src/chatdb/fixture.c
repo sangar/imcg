@@ -16,7 +16,8 @@ static const char FIXTURE_SCHEMA[] =
     " date INTEGER, is_from_me INTEGER, associated_message_type INTEGER DEFAULT 0, guid TEXT,"
     " date_edited INTEGER DEFAULT 0, date_retracted INTEGER DEFAULT 0, associated_message_guid TEXT,"
     " associated_message_emoji TEXT, item_type INTEGER DEFAULT 0, share_status INTEGER DEFAULT 0,"
-    " group_action_type INTEGER DEFAULT 0, group_title TEXT, other_handle INTEGER DEFAULT 0);"
+    " group_action_type INTEGER DEFAULT 0, group_title TEXT, other_handle INTEGER DEFAULT 0,"
+    " is_read INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0);"
     "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
     "CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT);"
     "CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);"
@@ -46,7 +47,7 @@ void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
 {
     sqlite3_stmt *statement;
     must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'msg-' || ?1, ?8, ?9,"
-                            " CASE WHEN ?10 > 0 THEN 'p:0/msg-' || ?10 END, ?11, ?12, ?13, ?14, ?15, ?16)", -1, &statement, NULL));
+                            " CASE WHEN ?10 > 0 THEN 'p:0/msg-' || ?10 END, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17 * ?5)", -1, &statement, NULL));
     sqlite3_bind_int64(statement, 1, message.id);
     if (message.text != NULL) {
         sqlite3_bind_text(statement, 2, message.text, -1, SQLITE_STATIC);
@@ -71,6 +72,7 @@ void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
         sqlite3_bind_text(statement, 15, message.group_title, -1, SQLITE_STATIC);
     }
     sqlite3_bind_int64(statement, 16, message.other_handle);
+    sqlite3_bind_int(statement, 17, message.read ? 1 : 0);
     must(sqlite3_step(statement));
     must(sqlite3_finalize(statement));
 

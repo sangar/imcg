@@ -13,7 +13,8 @@ typedef struct ChatDbFixture ChatDbFixture;
 // is associated_message_type, 0 for an ordinary message; attachment is a
 // filename, as chat.db keeps it, or NULL for none. Every message's guid is
 // "msg-<id>"; a tapback names the message it reacts_to by id, and emoji is the
-// one picked for a custom tapback.
+// one picked for a custom tapback. read sets is_read and date_read, as for a
+// message you have read or one of yours the recipient has.
 typedef struct FixtureMessage {
     int64_t id;
     int64_t chat;
@@ -33,6 +34,7 @@ typedef struct FixtureMessage {
     int group_action;
     const char *group_title;
     int64_t other_handle;
+    bool read;
 } FixtureMessage;
 
 // chatdb_fixture_open creates path in WAL mode with handles 1 and 2, the

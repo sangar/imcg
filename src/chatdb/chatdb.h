@@ -16,6 +16,8 @@ static const size_t CHATDB_ALL = SIZE_MAX;
 // chat, has its identifier as name and named false; Messages names it after
 // its participants' handles instead. ids are the chat.db chats it is made of:
 // its own id, and more once contacts_merge_chats joins a person's chats.
+// unread_count is its received messages you have not read, as Messages counts
+// them, leaving out tapbacks and system messages.
 typedef struct Chat {
     int64_t id;
     String name;
@@ -25,6 +27,7 @@ typedef struct Chat {
     int64_t *ids;
     size_t id_count;
     int64_t last_message_unix;
+    size_t unread_count;
 } Chat;
 
 // Reaction is one tapback on a message: emoji is ❤️, 👍, 👎, 😂, ‼️, ❓ or the
@@ -56,7 +59,8 @@ typedef enum SystemEvent {
 // left for the caller to fill in. text is empty for a message with no text,
 // such as a lone attachment or an unsent one. attachments are the full paths
 // of its files under ~/Library/Messages/Attachments. reactions are the tapbacks
-// it has now. event is set when the row is a system message instead: member
+// it has now. read is whether you have read it or, for one of yours, whether
+// the recipient has, which needs their read receipts. event is set when the row is a system message instead: member
 // is who was added or removed, with member_name left for the caller, and
 // group_title is the group's new name.
 //
@@ -74,6 +78,7 @@ typedef struct Message {
     StringList attachments;
     bool edited;
     bool unsent;
+    bool read;
     SystemEvent event;
     String member;
     String member_name;

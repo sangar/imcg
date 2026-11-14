@@ -116,8 +116,9 @@ static void draw_chats(const Tui *tui, Screen *screen, Rect area)
     }
 }
 
-// message_line is "HH:MM sender: body", the time dimmed and the sender bold.
-static String message_line(Arena *arena, const Message *message)
+// message_line is "HH:MM sender: body", the time dimmed and the sender bold,
+// ending in a dimmed "read" when shows_read.
+static String message_line(Arena *arena, const Message *message, bool shows_read)
 {
     char time_text[8];
     time_t seconds = (time_t)message->sent_unix;
@@ -127,18 +128,31 @@ static String message_line(Arena *arena, const Message *message)
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
     String who = cli_person(&sender);
     String body = cli_message_body(arena, message);
-    return str_format(arena, "\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s", time_text, (int)who.len, who.data,
-                      (int)body.len, body.data);
+    return str_format(arena, "\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", time_text, (int)who.len, who.data,
+                      (int)body.len, body.data, shows_read ? " \x1b[2mread\x1b[0m" : "");
+}
+
+// last_sent is the index of the newest message from me, or message_count.
+static size_t last_sent(const Tui *tui)
+{
+    for (size_t i = tui->message_count; i > 0; i--) {
+        if (tui->messages[i - 1].from_me) {
+            return i - 1;
+        }
+    }
+    return tui->message_count;
 }
 
 // draw_messages lays the messages out from the bottom up, newest last, moved
-// up by scroll rows.
+// up by scroll rows. As in Messages, only the newest of mine says it was read.
 static void draw_messages(const Tui *tui, Screen *screen, Rect area, Arena *arena)
 {
     TextStyle style = { .fg = TEXT };
     int bottom = area.y + area.height + tui->scroll;
+    size_t newest_mine = last_sent(tui);
     for (size_t i = tui->message_count; i > 0 && bottom > area.y; i--) {
-        String line = message_line(arena, &tui->messages[i - 1]);
+        const Message *message = &tui->messages[i - 1];
+        String line = message_line(arena, message, i - 1 == newest_mine && message->read);
         int rows = wrapped_rows(ansi_strip(arena, line), area.width);
         int top = bottom - rows;
         int skip = top < area.y ? area.y - top : 0;
@@ -246,8 +260,9 @@ typedef struct View {
     return error;
 }
 
-// load_chats reloads the chat list, newest first, keeping the selected chat
-// and unread marks by id; newly_unread is a chat id to mark, or 0.
+// load_chats reloads the chat list, newest first, keeping the selected chat by
+// id. A chat is marked unread when chat.db has unread messages in it, unless
+// it was opened here since, or when newly_unread names it.
 [[nodiscard]] static Error load_chats(View *view, const int64_t *newly_unread, size_t newly_count, Err *err)
 {
     Tui *tui = &view->tui;
@@ -263,11 +278,13 @@ typedef struct View {
     bool *unread = arena_push(arena, (count + 1) * sizeof *unread);
     size_t selected = 0;
     for (size_t i = 0; i < count; i++) {
+        bool not_opened = true;
         for (size_t j = 0; j < tui->chat_count; j++) {
             if (tui->chats[j].id == chats[i].id) {
-                unread[i] = tui->unread[j];
+                not_opened = tui->unread[j];
             }
         }
+        unread[i] = not_opened && chats[i].unread_count > 0;
         for (size_t j = 0; j < newly_count; j++) {
             unread[i] = unread[i] || chat_ids_contain(chats[i].ids, chats[i].id_count, newly_unread[j]);
         }

@@ -132,7 +132,7 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
         json_append_quoted(&line, chat->name);
         str_builder_append(&line, S(",\"last_message_at\":\""));
         append_date(&line, chat->last_message_unix, true);
-        str_builder_append(&line, S("\"}\n"));
+        str_builder_append_format(&line, "\",\"unread\":%zu}\n", chat->unread_count);
     } else {
         str_builder_append_format(&line, "%lld\t", (long long)chat->id);
         append_date(&line, chat->last_message_unix, false);
@@ -203,7 +203,8 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
         }
         str_builder_append(&line, S("],\"reaction\":"));
         json_append_nullable(&line, message->reaction);
-        str_builder_append_format(&line, ",\"removed\":%s,\"event\":%s,\"member\":", message->removed ? "true" : "false",
+        str_builder_append_format(&line, ",\"removed\":%s,\"read\":%s,\"event\":%s,\"member\":",
+                                  message->removed ? "true" : "false", message->read ? "true" : "false",
                                   EVENT_JSON[message->event]);
         json_append_nullable(&line, message->member);
         str_builder_append(&line, S(",\"member_name\":"));

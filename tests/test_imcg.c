@@ -87,10 +87,10 @@ static ChatDbFixture *open_fixture(Arena *arena, const char *path)
     String body = read_fixture(arena, "norwegian", "");
     chatdb_fixture_add(fixture, (FixtureMessage){ .id = 1, .chat = 1, .text = "Hi", .handle = 1, .seconds = 100 });
     chatdb_fixture_add(fixture,
-                       (FixtureMessage){ .id = 2, .chat = 1, .body = body, .handle = 1, .seconds = 200, .from_me = true });
+                       (FixtureMessage){ .id = 2, .chat = 1, .body = body, .handle = 1, .seconds = 200, .from_me = true, .read = true });
     chatdb_fixture_add(fixture, (FixtureMessage){
                                     .id = 3, .chat = 1, .text = "Loved “Hi”", .handle = 1, .seconds = 300, .reaction = 2000, .reacts_to = 1 });
-    chatdb_fixture_add(fixture, (FixtureMessage){ .id = 4, .chat = 2, .text = "", .body = body, .handle = 2, .seconds = 50 });
+    chatdb_fixture_add(fixture, (FixtureMessage){ .id = 4, .chat = 2, .text = "", .body = body, .handle = 2, .seconds = 50, .read = true });
     return fixture;
 }
 
@@ -110,6 +110,8 @@ static void chats_are_listed(Checks *checks, Arena *arena)
     check(checks, listed && count == 2 && str_equal(chats[1].name, S("Hiking")), "a named chat shows its name");
     check(checks, listed && count == 2 && chats[1].named && !chats[0].named && chats[1].participants.count == 2,
           "a chat knows whether it is named, and its participants");
+    check(checks, listed && count == 2 && chats[0].unread_count == 1 && chats[1].unread_count == 0,
+          "a chat counts the received messages not read, leaving out tapbacks");
     check(checks, listed && count == 2 && chats[0].last_message_unix == APPLE_EPOCH_UNIX + 300,
           "the last message date is in Unix seconds");
     if (opened) {
@@ -135,6 +137,8 @@ static void history_is_read(Checks *checks, Arena *arena)
     check(checks, read && count == 2 && str_equal(messages[0].sender, S("+4700000001")) && !messages[0].from_me,
           "a received message names its sender");
     check(checks, read && count == 2 && messages[1].from_me && messages[1].sender.len == 0, "a sent message is mine");
+    check(checks, read && count == 2 && !messages[0].read && messages[1].read,
+          "a received message not yet read is unread, and a sent one the recipient read is read");
 
     read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 1 && messages[0].id == 2, "the limit keeps the latest messages");
@@ -545,10 +549,34 @@ static void tui_is_drawn(Checks *checks, Arena *arena)
     check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo")), "the newest message is at the bottom");
     check(checks, str_contains(screen_row(screen, arena, 9), S("> Ok█")), "the input is on the last row");
 
+    messages[1].read = true;
+    tui_draw(&tui, screen, arena);
+    check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo read")), "my newest message says it was read");
+
     tui.scroll = 1;
     tui_draw(&tui, screen, arena);
     check(checks, str_contains(screen_row(screen, arena, 7), S(" Ola Hei 👋")), "scrolling moves the messages down");
     screen_destroy(screen);
+}
+
+static void tui_marks_unread_chats(Checks *checks, Arena *arena)
+{
+    ChatDbFixture *writer = open_fixture(arena, "out/tui_unread.db");
+    View view = { .contacts = contacts_load(arena, S("out/no-addressbook")) };
+    bool opened = chatdb_open(arena, S("out/tui_unread.db"), &view.db, nullptr) == ERR_OK;
+    Tui *tui = &view.tui;
+    bool loaded = opened && load_chats(&view, NULL, 0, nullptr) == ERR_OK && tui->chat_count == 2;
+    check(checks, loaded && tui->unread[0] && !tui->unread[1], "a chat with unread messages in chat.db is marked");
+    if (loaded) {
+        tui->unread[0] = false;
+    }
+    loaded = loaded && load_chats(&view, NULL, 0, nullptr) == ERR_OK;
+    check(checks, loaded && !tui->unread[0], "a chat opened here stays unmarked, though chat.db still has it unread");
+    if (opened) {
+        chatdb_close(view.db);
+    }
+    arena_destroy(view.chats_arena);
+    chatdb_fixture_close(writer);
 }
 
 static void output_is_formatted(Checks *checks, Arena *arena)
@@ -556,7 +584,7 @@ static void output_is_formatted(Checks *checks, Arena *arena)
     Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_unix = 1700000000 };
     check(checks,
           str_equal(cli_format_chat(arena, &chat, true),
-                    S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"last_message_at\":\"2023-11-14T22:13:20Z\"}\n")),
+                    S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"last_message_at\":\"2023-11-14T22:13:20Z\",\"unread\":0}\n")),
           "a chat is one JSON object per line, with a UTC time");
 
     Message mine = { .id = 9, .chat_id = 2, .sent_unix = 1700000000, .from_me = true, .text = S("a\nb 👍") };
@@ -564,7 +592,7 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           str_equal(cli_format_message(arena, &mine, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
                       "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[],\"edited\":false,\"unsent\":false,"
-                      "\"reactions\":[],\"reaction\":null,\"removed\":false,\"event\":null,\"member\":null,"
+                      "\"reactions\":[],\"reaction\":null,\"removed\":false,\"read\":false,\"event\":null,\"member\":null,"
                       "\"member_name\":null,\"group_title\":null}\n")),
           "a sent message has a null sender and escaped text");
 
@@ -624,6 +652,7 @@ int main(void)
     contact_names_are_weighed(&checks, arena);
     tui_keys_are_handled(&checks, arena);
     tui_is_drawn(&checks, arena);
+    tui_marks_unread_chats(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);

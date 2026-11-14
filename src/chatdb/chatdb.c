@@ -19,7 +19,8 @@ static const char FULL_DISK_ACCESS_HINT[] =
 static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name, ''), c.chat_identifier), MAX(m.date),"
                                 " COALESCE(c.display_name, '') != '',"
                                 " (SELECT group_concat(h.id, char(10)) FROM chat_handle_join chj"
-                                "  JOIN handle h ON h.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID), c.guid"
+                                "  JOIN handle h ON h.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID), c.guid,"
+                                " SUM(m.is_from_me = 0 AND m.is_read = 0 AND m.associated_message_type = 0 AND m.item_type = 0)"
                                 " FROM chat c"
                                 " JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID"
                                 " JOIN message m ON m.ROWID = cmj.message_id"
@@ -47,7 +48,8 @@ static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "�
     "  FROM message r LEFT JOIN handle rh ON rh.ROWID = r.handle_id"                                           \
     "  WHERE r.associated_message_guid IN ('p:0/' || m.guid, 'bp:' || m.guid)),"                                                                      \
     " m.associated_message_type, COALESCE(m.associated_message_emoji, ''), t.text, t.attributedBody,"          \
-    " m.item_type, m.share_status, m.group_action_type, COALESCE(m.group_title, ''), COALESCE(oh.id, '')"     \
+    " m.item_type, m.share_status, m.group_action_type, COALESCE(m.group_title, ''), COALESCE(oh.id, ''),"     \
+    " CASE WHEN m.is_from_me THEN COALESCE(m.date_read, 0) != 0 ELSE m.is_read END"     \
     " FROM message m"                                                                                          \
     " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"                                                  \
     " LEFT JOIN handle h ON h.ROWID = m.handle_id"                                                             \
@@ -204,6 +206,7 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
             .named = sqlite3_column_int(statement, 3) != 0,
             .participants = strlist_from_lines(arena, column_text(arena, statement, 4)),
             .guid = column_text(arena, statement, 5),
+            .unread_count = (size_t)sqlite3_column_int64(statement, 6),
         };
     }
     sqlite3_finalize(statement);
@@ -279,6 +282,7 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
             .attachments = attachment_paths(arena, home, column_text(arena, statement, 7)),
             .edited = sqlite3_column_int(statement, 8) != 0,
             .unsent = sqlite3_column_int(statement, 9) != 0,
+            .read = sqlite3_column_int(statement, 20) != 0,
         };
         message->event = message_event(sqlite3_column_int(statement, 15), sqlite3_column_int(statement, 16),
                                        sqlite3_column_int(statement, 17));

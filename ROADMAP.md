@@ -114,6 +114,10 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 - [x] **Copy the file under `~/Library/Messages/Attachments/imcg/`** before sending, as imsg does: from the Desktop, Messages sent an image as a generic file without its contents. Copies are kept, since Messages uploads after `send` returns, so `~/Library/Messages/Attachments/imcg/` grows by one copy per file sent; nothing cleans it up yet.
 - [x] **Deliver an image,** checked by hand on 14 November: it shows as an image on other devices.
 
+## Read and unread
+
+- [x] **Unread counts and read marks** from `chat.db`, done on 14 November: `unread` on each chat and `read` on each message in JSON, where `read` on one of yours means the recipient read it, which needs their read receipts. The TUI marks chats with unread messages from the start, clears a mark when the chat is opened, only in memory, since imcg never writes `chat.db`, and puts "read" after your newest message once it is read. The text output of `chats` and `history` is unchanged.
+
 ## Merged chats
 
 - [x] **A person's chats merged,** done on 13 November: 1:1 chats by phone number over iMessage and SMS and by email show as one, as in Messages, in `chats`, `history`, `watch` and the TUI. Handles are the same person when a card holds both or cards share one; a number with no card still merges across services. Named and group chats stay apart. Sending goes to the newest of the merged chats.
