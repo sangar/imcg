@@ -46,6 +46,24 @@ static bool parse_positive(const char *arg, int64_t *value)
     return err_set(err, ERR_INVALID_ARGUMENT, "unknown command '%s'", name);
 }
 
+// parse_send reads "send <to> [<text>] [--file <path>]".
+[[nodiscard]] static Error parse_send(int argc, char **argv, Options *options, Err *err)
+{
+    int i = 3;
+    if (i < argc && strcmp(argv[i], "--file") != 0) {
+        options->text = S(argv[i++]);
+    }
+    if (i + 1 < argc && strcmp(argv[i], "--file") == 0) {
+        options->file = S(argv[i + 1]);
+        i += 2;
+    }
+    if (argc < 3 || i != argc || (options->text.len == 0 && options->file.len == 0)) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text, --file <path> or both");
+    }
+    options->to = S(argv[2]);
+    return ERR_OK;
+}
+
 Error cli_parse(int argc, char **argv, Options *options, Err *err)
 {
     if (argc < 2) {
@@ -57,14 +75,7 @@ Error cli_parse(int argc, char **argv, Options *options, Err *err)
         return error;
     }
     if (options->command == COMMAND_SEND) {
-        bool sends_file = argc >= 4 && strcmp(argv[3], "--file") == 0;
-        if (argc != (sends_file ? 5 : 4)) {
-            return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text or --file <path>");
-        }
-        options->to = S(argv[2]);
-        options->send_kind = sends_file ? CONTENT_FILE : CONTENT_TEXT;
-        options->content = S(argv[argc - 1]);
-        return ERR_OK;
+        return parse_send(argc, argv, options, err);
     }
     bool takes_limit = options->command != COMMAND_WATCH;
     bool takes_chat_flag = options->command == COMMAND_WATCH;

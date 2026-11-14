@@ -110,12 +110,6 @@ static void chats_are_listed(Checks *checks, Arena *arena)
     check(checks, listed && count == 2 && str_equal(chats[1].name, S("Hiking")), "a named chat shows its name");
     check(checks, listed && count == 2 && chats[1].named && !chats[0].named && chats[1].participants.count == 2,
           "a chat knows whether it is named, and its participants");
-    String guid = { 0 };
-    check(checks, opened && chatdb_chat_guid(db, arena, S("Hiking"), &guid, nullptr) == ERR_OK &&
-                      str_equal(guid, S("iMessage;+;chat42")),
-          "a named chat is found by its name");
-    check(checks, opened && chatdb_chat_guid(db, arena, S("Nobody"), &guid, nullptr) == ERR_NOT_FOUND,
-          "an unknown chat name is not found");
     check(checks, listed && count == 2 && chats[0].last_message_unix == APPLE_EPOCH_UNIX + 300,
           "the last message date is in Unix seconds");
     if (opened) {
@@ -336,12 +330,14 @@ static void command_lines_are_parsed(Checks *checks)
           "history takes its flags around the chat id");
     check(checks, parse("watch", &o) == ERR_OK && o.command == COMMAND_WATCH && o.chat_id == 0, "watch follows every chat");
     check(checks, parse("watch --chat-id 7 --json", &o) == ERR_OK && o.chat_id == 7 && o.json, "watch takes --chat-id");
-    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && o.send_kind == CONTENT_TEXT && str_equal(o.content, S("--json")),
+    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && str_equal(o.text, S("--json")) && o.file.len == 0,
           "send takes its text verbatim, even when it looks like a flag");
     check(checks,
-          parse("send +4700000001 --file a.jpg", &o) == ERR_OK && o.send_kind == CONTENT_FILE &&
-              str_equal(o.content, S("a.jpg")),
+          parse("send +4700000001 --file a.jpg", &o) == ERR_OK && o.text.len == 0 && str_equal(o.file, S("a.jpg")),
           "send --file sends a file");
+    check(checks,
+          parse("send Ola Hei --file a.jpg", &o) == ERR_OK && str_equal(o.text, S("Hei")) && str_equal(o.file, S("a.jpg")),
+          "send takes a text and a file together");
 
     check(checks, parse("", &o) == ERR_OK && o.command == COMMAND_TUI, "no command opens the full-screen view");
     check(checks, parse_rejects("chat"), "an unknown command is rejected");
@@ -355,6 +351,7 @@ static void command_lines_are_parsed(Checks *checks)
     check(checks, parse_rejects("watch --limit 3"), "watch does not take --limit");
     check(checks, parse_rejects("send +4700000001"), "send needs a text");
     check(checks, parse_rejects("send +4700000001 --file"), "--file needs a path");
+    check(checks, parse_rejects("send +4700000001 Hei extra"), "send takes one text");
 }
 
 // write_address_book creates an address book like the Contacts app's, holding
@@ -462,6 +459,11 @@ static void contact_names_are_found(Checks *checks, Arena *arena)
     check(checks, chat_count == 3 && chats[1].id == 2 && chats[1].id_count == 2, "chats with one unknown number merge");
     check(checks, chat_count == 3 && chats[2].id == 4 && chats[2].id_count == 1, "a named chat stays apart");
     check(checks, contacts_chat_with_id(chats, chat_count, 5) == &chats[0], "a merged chat is found by any of its ids");
+    chats[0].name = contacts_chat_name(contacts, arena, &chats[0]);
+    check(checks,
+          contacts_chat_named(chats, chat_count, S("Ola Nordmann")) == &chats[0] &&
+              contacts_chat_named(chats, chat_count, S("Nobody")) == nullptr,
+          "a person's chat is found by their contact name");
 
     String group[] = { S("+4700000001"), S("+4799999999") };
     Chat unnamed = { .name = S("4a2c0101d4394272"), .participants = { group, 2, 2 } };

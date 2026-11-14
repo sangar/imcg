@@ -109,7 +109,8 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 ## Send a file
 
-- [x] **`send <to> --file <path>`** sends a file to a handle or named chat through the same AppleScript `send`, given a POSIX file by its absolute path, built on 14 November. A missing file or a directory is refused before Messages runs.
+- [x] **`send <to> [<text>] [--file <path>]`** sends a file, a text or both to a handle or chat through the same AppleScript `send`, the file first, given as a POSIX file by its absolute path, built on 14 November. A missing file or a directory is refused before anything is sent.
+- [x] **Send to a chat by the name `chats` shows,** so a 1:1 chat is found by the person's contact name, not only a group chat by its display name.
 - [ ] **Deliver one image to a phone number and a named chat,** by hand. If Messages refuses a file outside its sandbox, copy it under `~/Library/Messages/Attachments` first; check how imsg handles this.
 
 ## Merged chats

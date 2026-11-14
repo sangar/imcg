@@ -117,30 +117,53 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
     }
 }
 
-[[nodiscard]] static Error send_to_named_chat(Arena *arena, const Options *options, Err *err)
+// find_chat_guid finds the chat named name, as `chats` lists it, so a person's
+// chat is found by their contact name.
+[[nodiscard]] static Error find_chat_guid(Arena *arena, String name, String *guid, Err *err)
 {
     ChatDb *db;
     Error error = chatdb_open(arena, chatdb_default_path(arena), &db, err);
     if (error != ERR_OK) {
         return error;
     }
-    String guid;
-    error = chatdb_chat_guid(db, arena, options->to, &guid, err);
+    Chat *chats;
+    size_t count;
+    error = contacts_chats(db, contacts_load(arena, contacts_default_dir(arena)), arena, CHATDB_ALL, &chats, &count, err);
     chatdb_close(db);
     if (error != ERR_OK) {
         return error;
     }
-    return message_send_to_chat(arena, guid, options->send_kind, options->content, err);
+    const Chat *chat = contacts_chat_named(chats, count, name);
+    if (chat == nullptr) {
+        return err_set(err, ERR_NOT_FOUND, "no chat named '%.*s' in Messages", (int)name.len, name.data);
+    }
+    *guid = chat->guid;
+    return ERR_OK;
+}
+
+// send_to sends to a handle when guid is empty, else to that chat.
+[[nodiscard]] static Error send_to(Arena *arena, String to, String guid, Content kind, String content, Err *err)
+{
+    return guid.len == 0 ? message_send(arena, to, kind, content, err)
+                         : message_send_to_chat(arena, guid, kind, content, err);
 }
 
 // Sending to a handle needs no chat.db, so it works without Full Disk Access.
-// A name is a named chat, and Messages would take it for a new handle.
+// A name is a chat, and Messages would take it for a new handle. The file goes
+// first, as Messages shows a photo above its caption, and a missing one stops
+// the text from going alone.
 static int send_message(const Options *options)
 {
     Arena *arena = arena_create(0);
     Err err;
-    Error error = recipient_is_handle(options->to) ? message_send(arena, options->to, options->send_kind, options->content, &err)
-                                                   : send_to_named_chat(arena, options, &err);
+    String guid = { 0 };
+    Error error = recipient_is_handle(options->to) ? ERR_OK : find_chat_guid(arena, options->to, &guid, &err);
+    if (error == ERR_OK && options->file.len > 0) {
+        error = send_to(arena, options->to, guid, CONTENT_FILE, options->file, &err);
+    }
+    if (error == ERR_OK && options->text.len > 0) {
+        error = send_to(arena, options->to, guid, CONTENT_TEXT, options->text, &err);
+    }
     if (error != ERR_OK && str_contains(S(err.msg), S(AUTOMATION_HINT))) {
         open_settings(arena, AUTOMATION_PANE);
     }

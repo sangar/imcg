@@ -36,6 +36,10 @@ void contacts_merge_chats(const Contacts *contacts, Arena *arena, Chat *chats, s
 // contacts_chat_with_id is the chat among chats made of chat.db chat id, or nullptr.
 const Chat *contacts_chat_with_id(const Chat *chats, size_t count, int64_t id);
 
+// contacts_chat_named is the chat among chats named name, as Messages shows
+// it, or nullptr.
+const Chat *contacts_chat_named(const Chat *chats, size_t count, String name);
+
 // contacts_chats lists up to limit chats, latest first, as Messages shows them:
 // a person's chats merged and every chat named.
 [[nodiscard]] Error contacts_chats(ChatDb *db, const Contacts *contacts, Arena *arena, size_t limit, Chat **chats,

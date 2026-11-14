@@ -97,9 +97,6 @@ void chatdb_close(ChatDb *db);
 // chatdb_chats lists up to limit chats with messages, latest first, in arena.
 [[nodiscard]] Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err);
 
-// chatdb_chat_guid finds the chat named name, as Messages shows it, and gives
-// its guid in arena. No such chat gives ERR_NOT_FOUND.
-[[nodiscard]] Error chatdb_chat_guid(ChatDb *db, Arena *arena, String name, String *guid, Err *err);
 
 // chatdb_history lists the latest limit messages of the chats with chat_ids,
 // oldest first, in arena.

@@ -274,6 +274,16 @@ const Chat *contacts_chat_with_id(const Chat *chats, size_t count, int64_t id)
     return nullptr;
 }
 
+const Chat *contacts_chat_named(const Chat *chats, size_t count, String name)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (str_equal(chats[i].name, name)) {
+            return &chats[i];
+        }
+    }
+    return nullptr;
+}
+
 Error contacts_chats(ChatDb *db, const Contacts *contacts, Arena *arena, size_t limit, Chat **chats, size_t *count,
                      Err *err)
 {
