@@ -130,7 +130,7 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
     if (error != ERR_OK) {
         return error;
     }
-    return message_send_to_chat(arena, guid, options->text, err);
+    return message_send_to_chat(arena, guid, options->send_kind, options->content, err);
 }
 
 // Sending to a handle needs no chat.db, so it works without Full Disk Access.
@@ -139,7 +139,7 @@ static int send_message(const Options *options)
 {
     Arena *arena = arena_create(0);
     Err err;
-    Error error = recipient_is_handle(options->to) ? message_send(arena, options->to, options->text, &err)
+    Error error = recipient_is_handle(options->to) ? message_send(arena, options->to, options->send_kind, options->content, &err)
                                                    : send_to_named_chat(arena, options, &err);
     if (error != ERR_OK && str_contains(S(err.msg), S(AUTOMATION_HINT))) {
         open_settings(arena, AUTOMATION_PANE);

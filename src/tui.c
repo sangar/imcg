@@ -210,7 +210,7 @@ typedef struct SendJob {
 static void *run_send(void *argument)
 {
     SendJob *job = argument;
-    job->result = message_send_to_chat(job->arena, job->guid, job->text, &job->err);
+    job->result = message_send_to_chat(job->arena, job->guid, CONTENT_TEXT, job->text, &job->err);
     atomic_store(&job->done, true);
     terminal_wake(job->terminal);
     return nullptr;

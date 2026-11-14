@@ -3,6 +3,7 @@
 
 #include "mc/core/base.h"
 #include "mc/platform/platform.h"
+#include "mc/text/path.h"
 
 #include "../src/chatdb/chatdb.c"
 #include "../src/chatdb/fixture.c"
@@ -267,12 +268,23 @@ static void sending_passes_text_as_data(Checks *checks, Arena *arena)
     error = run_with_text(arena, "error \"no such buddy\"", S("x"), &output, &err);
     check(checks, error == ERR_PLATFORM && strstr(err.msg, "no such buddy") != NULL, "an AppleScript error is passed on");
 
-    check(checks, message_send(arena, S(""), S("x"), nullptr) == ERR_INVALID_ARGUMENT, "a recipient is required");
+    check(checks, message_send(arena, S(""), CONTENT_TEXT, S("x"), nullptr) == ERR_INVALID_ARGUMENT,
+          "a recipient is required");
     check(checks,
           recipient_is_handle(S("+47 000 00 001")) && recipient_is_handle(S("a@b.no")) &&
               !recipient_is_handle(S("Hiking")),
           "a chat name is not a handle");
-    check(checks, message_send(arena, S("+4700000001"), S(""), nullptr) == ERR_INVALID_ARGUMENT, "a text is required");
+    check(checks, message_send(arena, S("+4700000001"), CONTENT_TEXT, S(""), nullptr) == ERR_INVALID_ARGUMENT,
+          "a text is required");
+    check(checks, message_send(arena, S("+4700000001"), CONTENT_FILE, S("out/no-such-file"), nullptr) == ERR_NOT_FOUND,
+          "a missing file is not sent");
+    check(checks, message_send(arena, S("+4700000001"), CONTENT_FILE, S("out"), nullptr) == ERR_NOT_FOUND,
+          "a directory is not sent");
+    String argument;
+    check(checks,
+          prepare_content(arena, CONTENT_FILE, S("README.md"), &argument, nullptr) == ERR_OK &&
+              path_is_absolute(argument) && str_ends_with(argument, S("/README.md")),
+          "a file is passed to Messages by its absolute path");
 }
 
 static void watch_follows_one_chat(Checks *checks, Arena *arena)
@@ -324,8 +336,12 @@ static void command_lines_are_parsed(Checks *checks)
           "history takes its flags around the chat id");
     check(checks, parse("watch", &o) == ERR_OK && o.command == COMMAND_WATCH && o.chat_id == 0, "watch follows every chat");
     check(checks, parse("watch --chat-id 7 --json", &o) == ERR_OK && o.chat_id == 7 && o.json, "watch takes --chat-id");
-    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && str_equal(o.text, S("--json")),
+    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && o.send_kind == CONTENT_TEXT && str_equal(o.content, S("--json")),
           "send takes its text verbatim, even when it looks like a flag");
+    check(checks,
+          parse("send +4700000001 --file a.jpg", &o) == ERR_OK && o.send_kind == CONTENT_FILE &&
+              str_equal(o.content, S("a.jpg")),
+          "send --file sends a file");
 
     check(checks, parse("", &o) == ERR_OK && o.command == COMMAND_TUI, "no command opens the full-screen view");
     check(checks, parse_rejects("chat"), "an unknown command is rejected");
@@ -338,6 +354,7 @@ static void command_lines_are_parsed(Checks *checks)
     check(checks, parse_rejects("chats --chat-id 1"), "chats does not take --chat-id");
     check(checks, parse_rejects("watch --limit 3"), "watch does not take --limit");
     check(checks, parse_rejects("send +4700000001"), "send needs a text");
+    check(checks, parse_rejects("send +4700000001 --file"), "--file needs a path");
 }
 
 // write_address_book creates an address book like the Contacts app's, holding

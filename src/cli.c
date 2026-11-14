@@ -57,11 +57,13 @@ Error cli_parse(int argc, char **argv, Options *options, Err *err)
         return error;
     }
     if (options->command == COMMAND_SEND) {
-        if (argc != 4) {
-            return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text");
+        bool sends_file = argc >= 4 && strcmp(argv[3], "--file") == 0;
+        if (argc != (sends_file ? 5 : 4)) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text or --file <path>");
         }
         options->to = S(argv[2]);
-        options->text = S(argv[3]);
+        options->send_kind = sends_file ? CONTENT_FILE : CONTENT_TEXT;
+        options->content = S(argv[argc - 1]);
         return ERR_OK;
     }
     bool takes_limit = options->command != COMMAND_WATCH;

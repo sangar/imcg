@@ -107,6 +107,11 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 - [x] **System messages** shown in `history`, `watch` and the TUI instead of an empty line: location sharing started or stopped, members added or removed, the group renamed, left or its photo changed, an audio message kept and FaceTime calls, and as `event`, `member`, `member_name` and `group_title` in JSON, done on 14 November.
 
+## Send a file
+
+- [x] **`send <to> --file <path>`** sends a file to a handle or named chat through the same AppleScript `send`, given a POSIX file by its absolute path, built on 14 November. A missing file or a directory is refused before Messages runs.
+- [ ] **Deliver one image to a phone number and a named chat,** by hand. If Messages refuses a file outside its sandbox, copy it under `~/Library/Messages/Attachments` first; check how imsg handles this.
+
 ## Merged chats
 
 - [x] **A person's chats merged,** done on 13 November: 1:1 chats by phone number over iMessage and SMS and by email show as one, as in Messages, in `chats`, `history`, `watch` and the TUI. Handles are the same person when a card holds both or cards share one; a number with no card still merges across services. Named and group chats stay apart. Sending goes to the newest of the merged chats.
@@ -121,7 +126,6 @@ Nothing yet; pick from Later.
 
 ### Later
 
-- **Send a file** with `send --file`, through the same AppleScript `send` that takes a POSIX file.
 - **Send a tapback.** imsg does it through Automation alone, without private frameworks; check how before planning it.
 - **Search history** for text across chats. Needs decoded bodies, so it cannot be one SQL `LIKE` on `text`; it decodes as it scans, or keeps an index.
 - **SMS** to numbers without iMessage, through Text Message Forwarding on the paired iPhone, by picking the SMS account in the send script.
