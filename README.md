@@ -2,6 +2,10 @@
 
 Reads, watches and sends iMessages from the shell. See [ROADMAP.md](ROADMAP.md).
 
+## Sent files
+
+`imcg send <to> --file <path>` copies the file to `~/Library/Messages/Attachments/imcg/` first, since Messages sends a file it cannot read as a generic file without its contents. The copies are never removed, so that directory grows with every file sent; delete old ones by hand.
+
 ## Build
 
 ```sh

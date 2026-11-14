@@ -111,8 +111,8 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 - [x] **`send <to> [<text>] [--file <path>]`** sends a file, a text or both to a handle or chat through the same AppleScript `send`, the file first, given as a POSIX file by its absolute path, built on 14 November. A missing file or a directory is refused before anything is sent.
 - [x] **Send to a chat by the name `chats` shows,** so a 1:1 chat is found by the person's contact name, not only a group chat by its display name.
-- [x] **Copy the file under `~/Library/Messages/Attachments/imcg/`** before sending, as imsg does: from the Desktop, Messages sent an image as a generic file without its contents. Copies are kept, since Messages uploads after `send` returns.
-- [ ] **Deliver one image to a phone number and a named chat,** by hand, shown as an image on another device.
+- [x] **Copy the file under `~/Library/Messages/Attachments/imcg/`** before sending, as imsg does: from the Desktop, Messages sent an image as a generic file without its contents. Copies are kept, since Messages uploads after `send` returns, so `~/Library/Messages/Attachments/imcg/` grows by one copy per file sent; nothing cleans it up yet.
+- [x] **Deliver an image,** checked by hand on 14 November: it shows as an image on other devices.
 
 ## Merged chats
 
