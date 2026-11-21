@@ -48,6 +48,15 @@ JSON, one object per line; strings that do not apply are left out, not null:
 
 This replaces imcg's own JSON and text output; the TUI is unchanged.
 
+## Known differences
+
+- **Merged chats.** `id` and `chat_id` are the merged chat's, the newest of a person's chats, as imcg has always shown them; imsg lists each chat.db chat.
+- **A tapback's `text`** is the text of the message it reacts to, not the tapback row's own "Liked …" text.
+- **`--service auto`** is iMessage; imsg picks SMS for a handle chat.db has only seen over SMS, and retries a failed iMessage text over SMS.
+- **Unsent** comes only from `date_retracted`; imsg also reads retracted parts from `message_summary_info`.
+- **`watch` reports no edits or unsends** of earlier messages (`type: "edited"`), only new rows.
+- **`send` does not wait for the row** in chat.db to confirm delivery, and prints no `id` or `guid`.
+
 ## Steps
 
 Each step ends with `./nob ci` green and a commit.
@@ -58,4 +67,4 @@ Each step ends with `./nob ci` green and a commit.
 4. [x] **Filter.** `--db`, `--no-contacts`, `--unread-only`, `--participants`, `--start`, `--end` and `--attachments`. Check: fixture tests per filter.
 5. [x] **Watch.** `--since-rowid`, tapbacks only with `--reactions` and printed as imsg does, `--debounce` as the poll interval. Check: watch tests against a fixture with an open writer.
 6. [x] **Send.** `--to`, `--chat-id`, `--chat-identifier`, `--chat-guid`, `--text`, `--file`, `--service`, printing `sent` or `{"status":"sent"}`. Check: parse tests; delivery by hand.
-7. [ ] **Docs.** README and ROADMAP describe the new command lines.
+7. [x] **Docs.** README and ROADMAP describe the new command lines.

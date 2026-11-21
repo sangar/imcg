@@ -4,11 +4,11 @@ Someone on a Mac installs one binary, grants their terminal Full Disk Access, an
 
 It is not a Messages.app replacement: it never writes to `chat.db`, never injects into Messages.app and uses no private frameworks. This file covers the one `imcg` repository.
 
-Checked on 2026-11-13
+Checked on 2026-11-21
 
 ## Focus
 
-The POC passed on 13 November. The TUI is done. Next is picking from [Later](#later).
+The POC passed on 13 November. The TUI is done, and imcg takes imsg's command lines and prints its output, as [PLAN.md](PLAN.md) sets out. Next is picking from [Later](#later).
 
 ## Principles
 
@@ -25,7 +25,7 @@ All four commands work against Messages.app, checked by hand on 13 November. `se
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | POC passed, JSON, send by chat name | 13 November 2026 | 59 checks, green |
+| imcg | imsg's command lines and output, see [PLAN.md](PLAN.md) | 21 November 2026 | 157 checks, green |
 
 ## Proof of concept
 
@@ -84,6 +84,7 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 - [x] **JSON output.** `--json` on `chats`, `history` and `watch` prints one object per line, with UTC times in RFC 3339 and a null `sender` for your own messages, as imsg's NDJSON does. Formatting lives in `src/cli.c` and is tested line by line.
 - [x] **Choose how much and which chat.** `--limit` on `chats` and `history` (defaults 20 and 50) and `--chat-id` on `watch`. A limit or id that is not a positive number, or overflows, is an error, not a default.
+- [x] **imsg's command lines and output,** done on 21 November: the flags, text lines and JSON fields of imsg's `chats`, `history`, `watch` and `send`, replacing the JSON above, as [PLAN.md](PLAN.md) sets out with where imcg still differs.
 
 ## Contact names
 
