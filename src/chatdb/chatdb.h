@@ -127,6 +127,16 @@ typedef struct Message {
 
 bool chat_ids_contain(const int64_t *ids, size_t count, int64_t id);
 
+// MessageFilter keeps the messages sent from start_ms until end_ms, 0 for no
+// bound, by one of senders, or anyone when there are none. A sender is a
+// handle, compared ignoring case; yours is the handle you sent from, as imsg
+// compares them.
+typedef struct MessageFilter {
+    int64_t start_ms;
+    int64_t end_ms;
+    StringList senders;
+} MessageFilter;
+
 // chatdb_default_path is ~/Library/Messages/chat.db, in arena.
 String chatdb_default_path(Arena *arena);
 
@@ -139,15 +149,15 @@ void chatdb_close(ChatDb *db);
 [[nodiscard]] Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err);
 
 
-// chatdb_history lists the latest limit messages of the chats with chat_ids,
-// oldest first, in arena.
+// chatdb_history lists the latest limit messages filter keeps of the chats
+// with chat_ids, oldest first, in arena.
 [[nodiscard]] Error chatdb_history(ChatDb *db, Arena *arena, const int64_t *chat_ids, size_t id_count, size_t limit,
-                                   Message **messages, size_t *count, Err *err);
+                                   const MessageFilter *filter, Message **messages, size_t *count, Err *err);
 
 // chatdb_last_message_id is the highest message ROWID, 0 for none.
 [[nodiscard]] Error chatdb_last_message_id(ChatDb *db, int64_t *id, Err *err);
 
-// chatdb_messages_after lists up to limit messages with an id above after_id,
-// in every chat, oldest first, in arena.
-[[nodiscard]] Error chatdb_messages_after(ChatDb *db, Arena *arena, int64_t after_id, size_t limit,
-                                          Message **messages, size_t *count, Err *err);
+// chatdb_messages_between lists the messages and tapbacks filter keeps with an
+// id above after_id up to through_id, in every chat, oldest first, in arena.
+[[nodiscard]] Error chatdb_messages_between(ChatDb *db, Arena *arena, int64_t after_id, int64_t through_id,
+                                            const MessageFilter *filter, Message **messages, size_t *count, Err *err);

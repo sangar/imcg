@@ -13,7 +13,7 @@ typedef struct Contacts Contacts;
 String contacts_default_dir(Arena *arena);
 
 // contacts_load reads every address book under directory. Missing or unreadable
-// ones are skipped, so the result may be empty.
+// ones are skipped, so the result may be empty; an empty directory reads none.
 Contacts *contacts_load(Arena *arena, String directory);
 
 // contacts_name is the name the accounts with the most weight give handle, an

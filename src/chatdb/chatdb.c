@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 #include <stdio.h>
 
+#include "mc/encoding/json.h"
 #include "mc/platform/platform.h"
 #include "../typedstream.h"
 
@@ -98,14 +99,26 @@ static SystemEvent message_event(int item_type, int share_status, int group_acti
     }
 }
 
+// MESSAGE_KEPT is MessageFilter as SQL, bound by bind_filter.
+#define MESSAGE_KEPT                                                                                           \
+    " AND (:start = 0 OR m.date >= :start) AND (:end = 0 OR m.date < :end)"                                     \
+    " AND (:senders = '[]' OR lower(CASE WHEN m.is_from_me = 1 AND COALESCE(m.destination_caller_id, '') != ''" \
+    "  THEN m.destination_caller_id ELSE COALESCE(NULLIF(h.id, ''), m.destination_caller_id, '') END)"           \
+    "  IN (SELECT lower(value) FROM json_each(:senders)))"
+
 static const char HISTORY_SQL[] =
-    MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id IN (SELECT value FROM json_each(?))"
-                   " ORDER BY m.date DESC, m.ROWID DESC LIMIT ?";
-static const char MESSAGES_AFTER_SQL[] =
+    MESSAGE_SELECT " WHERE m.associated_message_type = 0 AND cmj.chat_id IN (SELECT value FROM json_each(:chats))"
+                   MESSAGE_KEPT " ORDER BY m.date DESC, m.ROWID DESC LIMIT :limit";
+static const char MESSAGES_BETWEEN_SQL[] =
     MESSAGE_SELECT " WHERE (m.associated_message_type IN (0, 2000, 2001, 2002, 2003, 2004, 2005, 2006,"
                    " 3000, 3001, 3002, 3003, 3004, 3005, 3006))"
-                   " AND m.ROWID > ? ORDER BY m.ROWID LIMIT ?";
+                   " AND m.ROWID > :after AND m.ROWID <= :through" MESSAGE_KEPT " ORDER BY m.ROWID";
 static const char LAST_MESSAGE_ID_SQL[] = "SELECT COALESCE(MAX(ROWID), 0) FROM message";
+
+static int64_t unix_ms_to_apple_date(int64_t unix_ms)
+{
+    return (unix_ms - APPLE_EPOCH_UNIX * 1000) * NANOSECONDS_PER_MS;
+}
 
 // apple_date_to_unix_ms keeps 0 as 0, since chat.db uses it for no date.
 static int64_t apple_date_to_unix_ms(int64_t date)
@@ -388,17 +401,42 @@ static String id_array(Arena *arena, const int64_t *ids, size_t count)
     return str_builder_finish(&array);
 }
 
+static void bind_int(sqlite3_stmt *statement, const char *name, int64_t value)
+{
+    sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, name), value);
+}
+
+static void bind_text(sqlite3_stmt *statement, const char *name, String value)
+{
+    sqlite3_bind_text(statement, sqlite3_bind_parameter_index(statement, name), value.data, (int)value.len,
+                      SQLITE_STATIC);
+}
+
+static void bind_filter(Arena *arena, sqlite3_stmt *statement, const MessageFilter *filter)
+{
+    bind_int(statement, ":start", filter->start_ms == 0 ? 0 : unix_ms_to_apple_date(filter->start_ms));
+    bind_int(statement, ":end", filter->end_ms == 0 ? 0 : unix_ms_to_apple_date(filter->end_ms));
+    StringBuilder senders = str_builder_create(arena, 64);
+    str_builder_append_char(&senders, '[');
+    for (size_t i = 0; i < filter->senders.count; i++) {
+        str_builder_append(&senders, i == 0 ? S("") : S(","));
+        json_append_quoted(&senders, filter->senders.items[i]);
+    }
+    str_builder_append_char(&senders, ']');
+    bind_text(statement, ":senders", str_builder_finish(&senders));
+}
+
 Error chatdb_history(ChatDb *db, Arena *arena, const int64_t *chat_ids, size_t id_count, size_t limit,
-                     Message **messages, size_t *count, Err *err)
+                     const MessageFilter *filter, Message **messages, size_t *count, Err *err)
 {
     sqlite3_stmt *statement;
     Error error = prepare(db, HISTORY_SQL, sizeof HISTORY_SQL, &statement, err);
     if (error != ERR_OK) {
         return error;
     }
-    String ids = id_array(arena, chat_ids, id_count);
-    sqlite3_bind_text(statement, 1, ids.data, (int)ids.len, SQLITE_STATIC);
-    sqlite3_bind_int64(statement, 2, (sqlite3_int64)limit);
+    bind_text(statement, ":chats", id_array(arena, chat_ids, id_count));
+    bind_int(statement, ":limit", (int64_t)limit);
+    bind_filter(arena, statement, filter);
     error = read_messages(db, arena, statement, messages, count, err);
     if (error != ERR_OK) {
         return error;
@@ -413,16 +451,17 @@ Error chatdb_history(ChatDb *db, Arena *arena, const int64_t *chat_ids, size_t i
     return ERR_OK;
 }
 
-Error chatdb_messages_after(ChatDb *db, Arena *arena, int64_t after_id, size_t limit, Message **messages,
-                            size_t *count, Err *err)
+Error chatdb_messages_between(ChatDb *db, Arena *arena, int64_t after_id, int64_t through_id,
+                              const MessageFilter *filter, Message **messages, size_t *count, Err *err)
 {
     sqlite3_stmt *statement;
-    Error error = prepare(db, MESSAGES_AFTER_SQL, sizeof MESSAGES_AFTER_SQL, &statement, err);
+    Error error = prepare(db, MESSAGES_BETWEEN_SQL, sizeof MESSAGES_BETWEEN_SQL, &statement, err);
     if (error != ERR_OK) {
         return error;
     }
-    sqlite3_bind_int64(statement, 1, after_id);
-    sqlite3_bind_int64(statement, 2, (sqlite3_int64)limit);
+    bind_int(statement, ":after", after_id);
+    bind_int(statement, ":through", through_id);
+    bind_filter(arena, statement, filter);
     return read_messages(db, arena, statement, messages, count, err);
 }
 

@@ -255,7 +255,7 @@ typedef struct View {
     }
     const Chat *chat = &tui->chats[tui->selected];
     Error error = chatdb_history(view->db, view->messages_arena, chat->ids, chat->id_count, MESSAGE_LIMIT,
-                                 &tui->messages, &tui->message_count, err);
+                                 &(MessageFilter){ 0 }, &tui->messages, &tui->message_count, err);
     for (size_t i = 0; i < tui->message_count; i++) {
         contacts_name_people(view->contacts, view->messages_arena, &tui->messages[i]);
     }
@@ -410,7 +410,7 @@ static TuiAction read_events(View *view)
 [[nodiscard]] static Error run_view(View *view, Screen *screen, Err *err)
 {
     MessageWatch watch;
-    Error error = message_watch_open(view->db, nullptr, 0, &watch, err);
+    Error error = message_watch_open(view->db, nullptr, 0, (MessageFilter){ 0 }, 0, &watch, err);
     if (error != ERR_OK) {
         return error;
     }

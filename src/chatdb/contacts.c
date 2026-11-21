@@ -176,6 +176,9 @@ Contacts *contacts_load(Arena *arena, String directory)
     Contacts *contacts = arena_push(arena, sizeof *contacts);
     contacts->votes = strmap_create(arena, 256);
     contacts->people = strmap_create(arena, 256);
+    if (directory.len == 0) {
+        return contacts;
+    }
     add_address_book(contacts, arena, join_path(arena, directory, S(ADDRESS_BOOK_FILE)), 0);
     String sources = join_path(arena, directory, S("Sources"));
     StringList accounts = { 0 };

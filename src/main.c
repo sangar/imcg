@@ -17,6 +17,11 @@ static int fail(const Err *err)
     return 1;
 }
 
+static String db_path(Arena *arena, const Options *options)
+{
+    return options->db.len > 0 ? options->db : chatdb_default_path(arena);
+}
+
 static void print(String line)
 {
     fwrite(line.data, 1, line.len, stdout);
@@ -41,13 +46,33 @@ static int print_chats(ChatDb *db, Arena *arena, const Contacts *contacts, const
     Chat *chats;
     size_t count;
     Err err;
-    if (contacts_chats(db, contacts, arena, options->limit, &chats, &count, &err) != ERR_OK) {
+    if (contacts_chats(db, contacts, arena, CHATDB_ALL, &chats, &count, &err) != ERR_OK) {
         return fail(&err);
     }
-    for (size_t i = 0; i < count; i++) {
-        print(cli_format_chat(arena, &chats[i], options->json));
+    size_t printed = 0;
+    for (size_t i = 0; i < count && printed < options->limit; i++) {
+        if (!options->unread_only || chats[i].unread_count > 0) {
+            print(cli_format_chat(arena, &chats[i], options->json));
+            printed++;
+        }
     }
     return 0;
+}
+
+// message_filter is the filter --participants, --start and --end ask for.
+static MessageFilter message_filter(Arena *arena, const Options *options)
+{
+    MessageFilter filter = { .start_ms = options->start_ms, .end_ms = options->end_ms };
+    for (size_t i = 0; i < options->participant_count; i++) {
+        StringList handles = str_split(arena, S(options->participants[i]), ',');
+        for (size_t j = 0; j < handles.count; j++) {
+            String handle = str_trim(handles.items[j]);
+            if (handle.len > 0) {
+                strlist_push(arena, &filter.senders, handle);
+            }
+        }
+    }
+    return filter;
 }
 
 // find_chat is the chat, merged as `chats` lists it, that chat_id belongs to.
@@ -74,8 +99,9 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
     size_t count;
     Err err;
     Chat chat;
+    MessageFilter filter = message_filter(arena, options);
     if (find_chat(db, arena, contacts, options->chat_id, &chat, &err) != ERR_OK ||
-        chatdb_history(db, arena, chat.ids, chat.id_count, options->limit, &messages, &count, &err) != ERR_OK) {
+        chatdb_history(db, arena, chat.ids, chat.id_count, options->limit, &filter, &messages, &count, &err) != ERR_OK) {
         return fail(&err);
     }
     for (size_t i = 0; i < count; i++) {
@@ -95,11 +121,14 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
     Chat chat = { 0 };
     if (contacts_chats(db, contacts, arena, CHATDB_ALL, &chats, &chat_count, &err) != ERR_OK ||
         (options->chat_id != 0 && find_chat(db, arena, contacts, options->chat_id, &chat, &err) != ERR_OK) ||
-        message_watch_open(db, chat.ids, chat.id_count, &watch, &err) != ERR_OK) {
+        message_watch_open(db, chat.ids, chat.id_count, message_filter(arena, options), options->since_rowid, &watch,
+                           &err) != ERR_OK) {
         return fail(&err);
     }
     for (;;) {
-        clock_sleep_ms(WATCH_POLL_MS);
+        if (!watch.behind) {
+            clock_sleep_ms(options->poll_ms);
+        }
         ArenaMark mark = arena_mark(arena);
         Message *messages;
         size_t count;
@@ -107,6 +136,9 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
             return fail(&err);
         }
         for (size_t i = 0; i < count; i++) {
+            if (messages[i].reaction.len > 0 && !options->reactions) {
+                continue;
+            }
             const Chat *merged = contacts_chat_with_id(chats, chat_count, messages[i].chat_id);
             Chat alone = { .id = messages[i].chat_id };
             contacts_name_people(contacts, arena, &messages[i]);
@@ -120,10 +152,10 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
 
 // find_chat_guid finds the chat named name, as `chats` lists it, so a person's
 // chat is found by their contact name.
-[[nodiscard]] static Error find_chat_guid(Arena *arena, String name, String *guid, Err *err)
+[[nodiscard]] static Error find_chat_guid(Arena *arena, String db_path, String name, String *guid, Err *err)
 {
     ChatDb *db;
-    Error error = chatdb_open(arena, chatdb_default_path(arena), &db, err);
+    Error error = chatdb_open(arena, db_path, &db, err);
     if (error != ERR_OK) {
         return error;
     }
@@ -158,7 +190,7 @@ static int send_message(const Options *options)
     Arena *arena = arena_create(0);
     Err err;
     String guid = { 0 };
-    Error error = recipient_is_handle(options->to) ? ERR_OK : find_chat_guid(arena, options->to, &guid, &err);
+    Error error = recipient_is_handle(options->to) ? ERR_OK : find_chat_guid(arena, db_path(arena, options), options->to, &guid, &err);
     if (error == ERR_OK && options->file.len > 0) {
         error = send_to(arena, options->to, guid, CONTENT_FILE, options->file, &err);
     }
@@ -188,12 +220,12 @@ int main(int argc, char **argv)
     }
     Arena *arena = arena_create(0);
     ChatDb *db;
-    if (chatdb_open(arena, chatdb_default_path(arena), &db, &err) != ERR_OK) {
+    if (chatdb_open(arena, db_path(arena, &options), &db, &err) != ERR_OK) {
         open_settings(arena, FULL_DISK_ACCESS_PANE);
         arena_destroy(arena);
         return fail(&err);
     }
-    Contacts *contacts = contacts_load(arena, contacts_default_dir(arena));
+    Contacts *contacts = contacts_load(arena, options.no_contacts ? S("") : contacts_default_dir(arena));
     if (options.command == COMMAND_TUI) {
         Error error = tui_run(db, contacts, &err);
         chatdb_close(db);

@@ -135,7 +135,7 @@ static void history_is_read(Checks *checks, Arena *arena)
     Message *messages = NULL;
     size_t count = 0;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK;
-    bool read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    bool read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 2, "reactions are left out of the history");
     check(checks, read && count == 2 && messages[0].id == 1 && messages[1].id == 2, "the oldest message comes first");
     check(checks, read && count == 2 && str_equal(messages[0].text, S("Hi")), "the text column is used");
@@ -153,17 +153,17 @@ static void history_is_read(Checks *checks, Arena *arena)
                       messages[0].destination_caller_id.len == 0,
           "a message has its guid, and one of yours the handle it went from");
 
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 1 && messages[0].id == 2, "the limit keeps the latest messages");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Still there?", .handle = 1, .seconds = 400 });
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 3 && str_equal(messages[2].text, S("Still there?")),
           "a message written while the database is open is read");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 1, .text = "\xEF\xBF\xBC", .handle = 1, .seconds = 500,
                                                  .attachment = "~/Library/Messages/Attachments/ab/photo.heic" });
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     String expected = str_concat(arena, env_home(arena), S("/Library/Messages/Attachments/ab/photo.heic"));
     check(checks, read && count == 4 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("❤️")) &&
                       str_equal(messages[0].reactions[0].sender, S("+4700000001")),
@@ -190,7 +190,7 @@ static void history_is_read(Checks *checks, Arena *arena)
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 9, .chat = 1, .handle = 2, .seconds = 800, .reaction = 2006,
                                                  .reacts_to = 1, .emoji = "🎉" });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 10, .chat = 1, .handle = 1, .seconds = 900, .reaction = 3000, .reacts_to = 1 });
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 6 && messages[4].edited_ms == (APPLE_EPOCH_UNIX + 600) * 1000 && messages[4].unsent_ms == 0,
           "an edited message has its edit time");
     check(checks, read && count == 6 && messages[5].unsent_ms == (APPLE_EPOCH_UNIX + 700) * 1000,
@@ -205,7 +205,7 @@ static void history_is_read(Checks *checks, Arena *arena)
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 11, .chat = 1, .seconds = 1000, .from_me = true, .item_type = 4 });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 12, .chat = 1, .handle = 1, .seconds = 1100, .item_type = 4,
                                                  .share_status = 1 });
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 8 && messages[6].event == EVENT_LOCATION_STARTED &&
                       messages[7].event == EVENT_LOCATION_STOPPED,
           "starting and stopping sharing location are marked");
@@ -216,7 +216,7 @@ static void history_is_read(Checks *checks, Arena *arena)
                                                  .group_title = "Trip" });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 15, .chat = 1, .handle = 1, .seconds = 1400, .item_type = 3,
                                                  .group_action = 2 });
-    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 3, &messages, &count, nullptr) == ERR_OK;
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 3, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 3 && messages[0].event == EVENT_MEMBER_ADDED &&
                       str_equal(messages[0].member, S("friend@example.com")),
           "adding someone to a group names who");
@@ -245,7 +245,7 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     ChatDb *db;
     MessageWatch watch;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
-                  message_watch_open(db, nullptr, 0, &watch, nullptr) == ERR_OK;
+                  message_watch_open(db, nullptr, 0, (MessageFilter){ 0 }, 0, &watch, nullptr) == ERR_OK;
     check(checks, opened && watch.last_id == 4, "watching starts after the newest message");
 
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 2, .text = "New", .handle = 2, .seconds = 500 });
@@ -265,6 +265,42 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
 
     read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 0, "a message is reported once");
+    if (opened) {
+        chatdb_close(db);
+    }
+    chatdb_fixture_close(writer);
+}
+
+static void messages_are_filtered(Checks *checks, Arena *arena)
+{
+    const char *path = "out/filter.db";
+    ChatDbFixture *writer = open_fixture(arena, path);
+    ChatDb *db;
+    Message *messages = NULL;
+    size_t count = 0;
+    bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK;
+    MessageFilter after_first = { .start_ms = (APPLE_EPOCH_UNIX + 150) * 1000 };
+    bool read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &after_first, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 2, "--start keeps messages from that time");
+    MessageFilter before_second = { .end_ms = (APPLE_EPOCH_UNIX + 200) * 1000 };
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &before_second, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 1, "--end keeps messages before that time");
+
+    String mine[] = { S("ME@example.com") };
+    MessageFilter from_me = { .senders = { mine, 1, 1 } };
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &from_me, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 2,
+          "--participants matches your messages by the handle you sent from, ignoring case");
+    String theirs[] = { S("nobody@example.com"), S("+4700000001") };
+    MessageFilter from_them = { .senders = { theirs, 2, 2 } };
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &from_them, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 1 && messages[0].id == 1, "the limit applies after --participants");
+
+    MessageWatch watch;
+    bool watching = opened && message_watch_open(db, nullptr, 0, from_me, 1, &watch, nullptr) == ERR_OK &&
+                    message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
+    check(checks, watching && count == 1 && messages[0].id == 2 && watch.last_id == 4 && !watch.behind,
+          "watching from a rowid replays what the filter keeps, and moves past what it leaves out");
     if (opened) {
         chatdb_close(db);
     }
@@ -331,7 +367,7 @@ static void watch_follows_one_chat(Checks *checks, Arena *arena)
     ChatDb *db;
     MessageWatch watch;
     bool opened = chatdb_open(arena, S(path), &db, nullptr) == ERR_OK &&
-                  message_watch_open(db, (int64_t[]){ 2 }, 1, &watch, nullptr) == ERR_OK;
+                  message_watch_open(db, (int64_t[]){ 2 }, 1, (MessageFilter){ 0 }, 0, &watch, nullptr) == ERR_OK;
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .text = "Elsewhere", .handle = 1, .seconds = 500 });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 6, .chat = 2, .text = "Here", .handle = 2, .seconds = 501 });
     Message *messages = NULL;
@@ -780,6 +816,7 @@ int main(void)
     new_messages_are_watched(&checks, arena);
     sending_passes_text_as_data(&checks, arena);
     watch_follows_one_chat(&checks, arena);
+    messages_are_filtered(&checks, arena);
     command_lines_are_parsed(&checks);
     imsg_command_lines_are_parsed(&checks);
     contact_names_are_found(&checks, arena);
