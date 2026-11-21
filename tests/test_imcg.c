@@ -112,8 +112,15 @@ static void chats_are_listed(Checks *checks, Arena *arena)
           "a chat knows whether it is named, and its participants");
     check(checks, listed && count == 2 && chats[0].unread_count == 1 && chats[1].unread_count == 0,
           "a chat counts the received messages not read, leaving out tapbacks");
-    check(checks, listed && count == 2 && chats[0].last_message_unix == APPLE_EPOCH_UNIX + 300,
-          "the last message date is in Unix seconds");
+    check(checks, listed && count == 2 && chats[0].last_message_ms == (APPLE_EPOCH_UNIX + 300) * 1000,
+          "the last message date is in Unix milliseconds");
+    check(checks, listed && count == 2 && str_equal(chats[0].identifier, S("+4700000001")) &&
+                      str_equal(chats[0].service, S("iMessage")) && str_equal(chats[0].account_id, S("acct-1")) &&
+                      str_equal(chats[0].account_login, S("E:me@example.com")) &&
+                      str_equal(chats[0].last_addressed_handle, S("me@example.com")) && chats[1].account_id.len == 0,
+          "a chat has its identifier, service and account fields");
+    check(checks, listed && count == 2 && !chat_is_group(&chats[0]) && chat_is_group(&chats[1]),
+          "a chat whose guid has ;+; is a group");
     if (opened) {
         chatdb_close(db);
     }
@@ -139,6 +146,12 @@ static void history_is_read(Checks *checks, Arena *arena)
     check(checks, read && count == 2 && messages[1].from_me && messages[1].sender.len == 0, "a sent message is mine");
     check(checks, read && count == 2 && !messages[0].read && messages[1].read,
           "a received message not yet read is unread, and a sent one the recipient read is read");
+    check(checks, read && count == 2 && messages[1].read_ms == (APPLE_EPOCH_UNIX + 200) * 1000 && messages[0].read_ms == 0,
+          "a read message has the time it was read");
+    check(checks, read && count == 2 && str_equal(messages[0].guid, S("msg-1")) &&
+                      str_equal(messages[1].destination_caller_id, S("me@example.com")) &&
+                      messages[0].destination_caller_id.len == 0,
+          "a message has its guid, and one of yours the handle it went from");
 
     read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 1 && messages[0].id == 2, "the limit keeps the latest messages");
@@ -155,18 +168,36 @@ static void history_is_read(Checks *checks, Arena *arena)
     check(checks, read && count == 4 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("❤️")) &&
                       str_equal(messages[0].reactions[0].sender, S("+4700000001")),
           "a message carries its tapbacks");
-    check(checks, read && count == 4 && messages[3].attachments.count == 1 &&
-                      str_equal(messages[3].attachments.items[0], expected) && messages[3].text.len == 0,
+    check(checks, read && count == 4 && messages[3].attachment_count == 1 &&
+                      str_equal(messages[3].attachments[0].path, expected) && messages[3].text.len == 0,
           "an attachment has its full path, and its placeholder is left out of the text");
+    check(checks, read && count == 4 && messages[3].attachment_count == 1 &&
+                      str_equal(messages[3].attachments[0].filename, S("~/Library/Messages/Attachments/ab/photo.heic")) &&
+                      str_equal(messages[3].attachments[0].transfer_name, S("photo.heic")) &&
+                      str_equal(messages[3].attachments[0].uti, S("public.heic")) &&
+                      str_equal(messages[3].attachments[0].mime_type, S("image/heic")) &&
+                      messages[3].attachments[0].total_bytes == 2048 && !messages[3].attachments[0].is_sticker &&
+                      messages[3].attachments[0].missing,
+          "an attachment has its metadata, and one not on disk is missing");
+    check(checks, read && count == 4 && messages[0].reactions[0].id == 3 &&
+                      str_equal(messages[0].reactions[0].type, S("love")) &&
+                      messages[0].reactions[0].sent_ms == (APPLE_EPOCH_UNIX + 300) * 1000,
+          "a tapback has its id, type and time");
 
-    chatdb_fixture_add(writer, (FixtureMessage){ .id = 7, .chat = 1, .text = "Fixed", .handle = 1, .seconds = 600, .edited = true });
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 7, .chat = 1, .text = "Fixed", .handle = 1, .seconds = 600, .edited = true,
+                                                 .replies_to = 1 });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 8, .chat = 1, .handle = 1, .seconds = 700, .unsent = true });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 9, .chat = 1, .handle = 2, .seconds = 800, .reaction = 2006,
                                                  .reacts_to = 1, .emoji = "🎉" });
     chatdb_fixture_add(writer, (FixtureMessage){ .id = 10, .chat = 1, .handle = 1, .seconds = 900, .reaction = 3000, .reacts_to = 1 });
     read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &messages, &count, nullptr) == ERR_OK;
-    check(checks, read && count == 6 && messages[4].edited && !messages[4].unsent, "an edited message is marked");
-    check(checks, read && count == 6 && messages[5].unsent, "an unsent message is marked");
+    check(checks, read && count == 6 && messages[4].edited_ms == (APPLE_EPOCH_UNIX + 600) * 1000 && messages[4].unsent_ms == 0,
+          "an edited message has its edit time");
+    check(checks, read && count == 6 && messages[5].unsent_ms == (APPLE_EPOCH_UNIX + 700) * 1000,
+          "an unsent message has its unsend time");
+    check(checks, read && count == 6 && str_equal(messages[4].thread_originator_guid, S("msg-1")) &&
+                      messages[5].thread_originator_guid.len == 0,
+          "a reply names the thread's first message");
     check(checks, read && count == 6 && messages[0].reaction_count == 1 && str_equal(messages[0].reactions[0].emoji, S("🎉")) &&
                       str_equal(messages[0].reactions[0].sender, S("friend@example.com")),
           "a tapback taken back is gone, and a custom one shows its emoji");
@@ -228,6 +259,9 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     check(checks, read && count == 2 && str_equal(messages[1].reaction, S("👍")) && !messages[1].removed &&
                       str_equal(messages[1].text, S("New")),
           "a new tapback is reported with the text it reacts to");
+    check(checks, read && count == 2 && str_equal(messages[1].reaction_type, S("like")) &&
+                      str_equal(messages[1].reacted_to_guid, S("msg-5")),
+          "a new tapback has its type and the guid it reacts to");
 
     read = opened && message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 0, "a message is reported once");
@@ -533,8 +567,8 @@ static void tui_is_drawn(Checks *checks, Arena *arena)
     Chat chats[] = { { .id = 1, .name = S("Ola") }, { .id = 2, .name = S("Hiking") } };
     bool unread[] = { false, true };
     Message messages[] = {
-        { .sent_unix = 0, .sender = S("+4700000001"), .sender_name = S("Ola"), .text = S("Hei 👋") },
-        { .sent_unix = 60, .from_me = true, .text = S("Hallo") },
+        { .sent_ms = 0, .sender = S("+4700000001"), .sender_name = S("Ola"), .text = S("Hei 👋") },
+        { .sent_ms = 60000, .from_me = true, .text = S("Hallo") },
     };
     Tui tui = { .chats = chats, .unread = unread, .chat_count = 2, .messages = messages, .message_count = 2 };
     memcpy(tui.input, "Ok", 2);
@@ -583,13 +617,13 @@ static void tui_marks_unread_chats(Checks *checks, Arena *arena)
 
 static void output_is_formatted(Checks *checks, Arena *arena)
 {
-    Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_unix = 1700000000 };
+    Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_ms = 1700000000000 };
     check(checks,
           str_equal(cli_format_chat(arena, &chat, true),
                     S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"last_message_at\":\"2023-11-14T22:13:20Z\",\"unread\":0}\n")),
           "a chat is one JSON object per line, with a UTC time");
 
-    Message mine = { .id = 9, .chat_id = 2, .sent_unix = 1700000000, .from_me = true, .text = S("a\nb 👍") };
+    Message mine = { .id = 9, .chat_id = 2, .sent_ms = 1700000000000, .from_me = true, .text = S("a\nb 👍") };
     check(checks,
           str_equal(cli_format_message(arena, &mine, true, false),
                     S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
@@ -598,7 +632,7 @@ static void output_is_formatted(Checks *checks, Arena *arena)
                       "\"member_name\":null,\"group_title\":null}\n")),
           "a sent message has a null sender and escaped text");
 
-    Message received = { .id = 10, .chat_id = 2, .sent_unix = 1700000000, .sender = S("+4700000001") };
+    Message received = { .id = 10, .chat_id = 2, .sent_ms = 1700000000000, .sender = S("+4700000001") };
     Message named = received;
     named.sender_name = S("Ola");
     check(checks, str_contains(cli_format_message(arena, &named, true, false),
@@ -611,8 +645,8 @@ static void output_is_formatted(Checks *checks, Arena *arena)
     check(checks, str_ends_with(cli_format_message(arena, &named, false, false), S("\tOla\t(no text)\n")),
           "a message as text shows the contact name instead of the handle");
 
-    String photo[] = { S("/a/photo.heic") };
-    Message with_photo = { .id = 11, .chat_id = 2, .text = S("Look"), .attachments = { photo, 1, 1 } };
+    Attachment photo = { .path = S("/a/photo.heic") };
+    Message with_photo = { .id = 11, .chat_id = 2, .text = S("Look"), .attachments = &photo, .attachment_count = 1 };
     check(checks, str_ends_with(cli_format_message(arena, &with_photo, false, false), S("\tLook /a/photo.heic\n")),
           "a message as text ends with its attachment paths");
     check(checks, str_contains(cli_format_message(arena, &with_photo, true, false),
@@ -620,10 +654,10 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           "a message as JSON lists its attachment paths");
 
     Reaction love = { .emoji = S("❤️"), .sender = S("+4700000001"), .sender_name = S("Ola") };
-    Message edited = { .text = S("Fixed"), .edited = true, .reactions = &love, .reaction_count = 1 };
+    Message edited = { .text = S("Fixed"), .edited_ms = 1, .reactions = &love, .reaction_count = 1 };
     check(checks, str_ends_with(cli_format_message(arena, &edited, false, false), S("\tFixed (edited) [❤️ Ola]\n")),
           "an edited message as text is marked, with its tapbacks after it");
-    Message unsent = { .unsent = true };
+    Message unsent = { .unsent_ms = 1 };
     check(checks, str_ends_with(cli_format_message(arena, &unsent, false, false), S("\t(unsent)\n")),
           "an unsent message as text says so");
     Message sharing = { .from_me = true, .event = EVENT_LOCATION_STARTED };

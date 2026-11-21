@@ -17,27 +17,54 @@ static const size_t CHATDB_ALL = SIZE_MAX;
 // its participants' handles instead. ids are the chat.db chats it is made of:
 // its own id, and more once contacts_merge_chats joins a person's chats.
 // unread_count is its received messages you have not read, as Messages counts
-// them, leaving out tapbacks and system messages.
+// them, leaving out tapbacks and system messages. identifier, service and the
+// account fields are chat.db's, empty where it has none.
 typedef struct Chat {
     int64_t id;
     String name;
     bool named;
     StringList participants;
     String guid;
+    String identifier;
+    String service;
+    String account_id;
+    String account_login;
+    String last_addressed_handle;
     int64_t *ids;
     size_t id_count;
-    int64_t last_message_unix;
+    int64_t last_message_ms;
     size_t unread_count;
 } Chat;
 
+// chat_is_group is true for a group chat, whose identifier or guid has ";+;".
+bool chat_is_group(const Chat *chat);
+
 // Reaction is one tapback on a message: emoji is ❤️, 👍, 👎, 😂, ‼️, ❓ or the
-// emoji picked. sender is empty when from_me; sender_name is left for the caller.
+// emoji picked, and type its name: love, like, dislike, laugh, emphasis,
+// question or custom. sender is empty when from_me; sender_name is left for
+// the caller.
 typedef struct Reaction {
+    int64_t id;
     String emoji;
+    String type;
     bool from_me;
     String sender;
     String sender_name;
+    int64_t sent_ms;
 } Reaction;
+
+// Attachment is one file of a message: path is its full path, missing whether
+// no file is there now.
+typedef struct Attachment {
+    String path;
+    String filename;
+    String transfer_name;
+    String uti;
+    String mime_type;
+    int64_t total_bytes;
+    bool is_sticker;
+    bool missing;
+} Attachment;
 
 // SystemEvent is what a system message, such as "You started sharing location",
 // tells instead of text.
@@ -57,28 +84,35 @@ typedef enum SystemEvent {
 
 // Message is one message. sender is empty when from_me, and sender_name is
 // left for the caller to fill in. text is empty for a message with no text,
-// such as a lone attachment or an unsent one. attachments are the full paths
-// of its files under ~/Library/Messages/Attachments. reactions are the tapbacks
-// it has now. read is whether you have read it or, for one of yours, whether
-// the recipient has, which needs their read receipts. event is set when the row is a system message instead: member
+// such as a lone attachment or an unsent one. attachments are its files under
+// ~/Library/Messages/Attachments. reactions are the tapbacks it has now. read
+// is whether you have read it or, for one of yours, whether the recipient has,
+// which needs their read receipts. Times are Unix milliseconds, 0 for none.
+// destination_caller_id is which of your handles Messages used. event is set when the row is a system message instead: member
 // is who was added or removed, with member_name left for the caller, and
 // group_title is the group's new name.
 //
 // When reaction is set, the row is a tapback instead, as `watch` reports it:
-// text is the text of the message reacted to, and removed means the tapback
-// was taken back.
+// reaction_type is its name, text is the text of the message reacted to,
+// reacted_to_guid that message's guid, and removed means the tapback was
+// taken back.
 typedef struct Message {
     int64_t id;
     int64_t chat_id;
-    int64_t sent_unix;
+    String guid;
+    String thread_originator_guid;
+    String destination_caller_id;
+    int64_t sent_ms;
     bool from_me;
     String sender;
     String sender_name;
     String text;
-    StringList attachments;
-    bool edited;
-    bool unsent;
+    Attachment *attachments;
+    size_t attachment_count;
+    int64_t edited_ms;
+    int64_t unsent_ms;
     bool read;
+    int64_t read_ms;
     SystemEvent event;
     String member;
     String member_name;
@@ -86,6 +120,8 @@ typedef struct Message {
     Reaction *reactions;
     size_t reaction_count;
     String reaction;
+    String reaction_type;
+    String reacted_to_guid;
     bool removed;
 } Message;
 

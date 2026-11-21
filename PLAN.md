@@ -52,7 +52,7 @@ This replaces imcg's own JSON and text output; the TUI is unchanged.
 
 Each step ends with `./nob ci` green and a commit.
 
-1. [ ] **Read what imsg prints.** `chatdb.c` reads the chat's identifier, service, account fields, the message's guid, thread originator, destination caller id, edit, unsend and read times, attachment metadata, and each tapback's id, type, sender and time. The fixture gains the columns. Check: fixture tests read each field back.
+1. [x] **Read what imsg prints.** `chatdb.c` reads the chat's identifier, service, account fields, the message's guid, thread originator, destination caller id, edit, unsend and read times, attachment metadata, and each tapback's id, type, sender and time. The fixture gains the columns. Check: fixture tests read each field back.
 2. [ ] **Parse imsg's flags.** `cli_parse` takes the table above, keeping the old forms. Check: one parse test per command, and a malformed value is an error.
 3. [ ] **Print chats and messages as imsg does.** `cli_format_chat` and `cli_format_message` give imsg's text and JSON. Check: lines compared whole against imsg's format.
 4. [ ] **Filter.** `--db`, `--no-contacts`, `--unread-only`, `--participants`, `--start`, `--end` and `--attachments`. Check: fixture tests per filter.

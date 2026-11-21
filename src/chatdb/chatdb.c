@@ -11,7 +11,7 @@ struct ChatDb {
 };
 
 // message.date counts nanoseconds from 2001-01-01, Apple's reference date.
-enum : int64_t { APPLE_EPOCH_UNIX = 978307200, NANOSECONDS_PER_SECOND = 1000000000 };
+enum : int64_t { APPLE_EPOCH_UNIX = 978307200, NANOSECONDS_PER_SECOND = 1000000000, NANOSECONDS_PER_MS = 1000000 };
 
 static const char FULL_DISK_ACCESS_HINT[] =
     "grant your terminal Full Disk Access in System Settings > Privacy & Security";
@@ -20,7 +20,9 @@ static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name,
                                 " COALESCE(c.display_name, '') != '',"
                                 " (SELECT group_concat(h.id, char(10)) FROM chat_handle_join chj"
                                 "  JOIN handle h ON h.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID), c.guid,"
-                                " SUM(m.is_from_me = 0 AND m.is_read = 0 AND m.associated_message_type = 0 AND m.item_type = 0)"
+                                " SUM(m.is_from_me = 0 AND m.is_read = 0 AND m.associated_message_type = 0 AND m.item_type = 0),"
+                                " COALESCE(c.chat_identifier, ''), COALESCE(c.service_name, ''), COALESCE(c.account_id, ''),"
+                                " COALESCE(c.account_login, ''), COALESCE(c.last_addressed_handle, '')"
                                 " FROM chat c"
                                 " JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID"
                                 " JOIN message m ON m.ROWID = cmj.message_id"
@@ -31,6 +33,8 @@ static const char CHATS_SQL[] = "SELECT c.ROWID, COALESCE(NULLIF(c.display_name,
 // associated_message_guid names the message as "p:<part>/<guid>" or "bp:<guid>".
 enum { REACTION_ADDED = 2000, REACTION_REMOVED = 3000, REACTION_KINDS = 7, REACTION_CUSTOM_EMOJI = 6 };
 static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "👎", "😂", "‼️", "❓", "" };
+static const char *const REACTION_TYPE[REACTION_KINDS] = { "love", "like", "dislike", "laugh", "emphasis", "question",
+                                                           "custom" };
 
 #define TARGET_GUID                                                                                            \
     " CASE WHEN instr(m.associated_message_guid, '/') > 0"                                                     \
@@ -40,16 +44,22 @@ static const char *const REACTION_EMOJI[REACTION_KINDS] = { "❤️", "👍", "�
 // The columns read_messages expects; m is the message, t the message a tapback reacts to.
 #define MESSAGE_SELECT                                                                                         \
     "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody,"         \
-    " (SELECT group_concat(a.filename, char(10)) FROM message_attachment_join maj"                            \
-    "  JOIN attachment a ON a.ROWID = maj.attachment_id WHERE maj.message_id = m.ROWID),"                     \
-    " COALESCE(m.date_edited, 0) != 0, COALESCE(m.date_retracted, 0) != 0,"                                    \
+    " (SELECT group_concat(a.filename || char(31) || COALESCE(a.transfer_name, '') || char(31)"               \
+    "   || COALESCE(a.uti, '') || char(31) || COALESCE(a.mime_type, '') || char(31)"                          \
+    "   || COALESCE(a.total_bytes, 0) || char(31) || COALESCE(a.is_sticker, 0), char(30))"                    \
+    "  FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id"                     \
+    "  WHERE maj.message_id = m.ROWID),"                                                                      \
+    " COALESCE(m.date_edited, 0), COALESCE(m.date_retracted, 0),"                                              \
     " (SELECT group_concat(r.associated_message_type || char(9) || r.is_from_me || char(9)"                    \
-    "   || COALESCE(rh.id, '') || char(9) || COALESCE(r.associated_message_emoji, ''), char(10) ORDER BY r.date)"\
+    "   || COALESCE(rh.id, '') || char(9) || COALESCE(r.associated_message_emoji, '') || char(9) || r.ROWID"     \
+    "   || char(9) || r.date, char(10) ORDER BY r.date)"                                                        \
     "  FROM message r LEFT JOIN handle rh ON rh.ROWID = r.handle_id"                                           \
     "  WHERE r.associated_message_guid IN ('p:0/' || m.guid, 'bp:' || m.guid)),"                                                                      \
     " m.associated_message_type, COALESCE(m.associated_message_emoji, ''), t.text, t.attributedBody,"          \
     " m.item_type, m.share_status, m.group_action_type, COALESCE(m.group_title, ''), COALESCE(oh.id, ''),"     \
-    " CASE WHEN m.is_from_me THEN COALESCE(m.date_read, 0) != 0 ELSE m.is_read END"     \
+    " CASE WHEN m.is_from_me THEN COALESCE(m.date_read, 0) != 0 ELSE m.is_read END,"                         \
+    " COALESCE(m.guid, ''), COALESCE(m.thread_originator_guid, ''), COALESCE(m.destination_caller_id, ''),"    \
+    " COALESCE(m.date_read, 0), CASE WHEN m.associated_message_type != 0 THEN" TARGET_GUID " END"              \
     " FROM message m"                                                                                          \
     " JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"                                                  \
     " LEFT JOIN handle h ON h.ROWID = m.handle_id"                                                             \
@@ -97,9 +107,10 @@ static const char MESSAGES_AFTER_SQL[] =
                    " AND m.ROWID > ? ORDER BY m.ROWID LIMIT ?";
 static const char LAST_MESSAGE_ID_SQL[] = "SELECT COALESCE(MAX(ROWID), 0) FROM message";
 
-static int64_t apple_date_to_unix(int64_t date)
+// apple_date_to_unix_ms keeps 0 as 0, since chat.db uses it for no date.
+static int64_t apple_date_to_unix_ms(int64_t date)
 {
-    return date / NANOSECONDS_PER_SECOND + APPLE_EPOCH_UNIX;
+    return date == 0 ? 0 : date / NANOSECONDS_PER_MS + APPLE_EPOCH_UNIX * 1000;
 }
 
 static String column_text(Arena *arena, sqlite3_stmt *statement, int column)
@@ -118,16 +129,41 @@ static String column_blob(sqlite3_stmt *statement, int column)
 // Messages puts U+FFFC OBJECT REPLACEMENT CHARACTER in the text where each attachment sits.
 static const char ATTACHMENT_MARK[] = "\xEF\xBF\xBC";
 
-// attachment_paths expands the "~/Library/..." filenames chat.db keeps.
-static StringList attachment_paths(Arena *arena, String home, String filenames)
+enum { ATTACHMENT_FIELDS = 6 };
+
+// read_attachments parses rows of fields, as MESSAGE_SELECT joins them, and
+// expands the "~/Library/..." filenames chat.db keeps.
+static void read_attachments(Arena *arena, String home, String rows, Attachment **attachments, size_t *count)
 {
-    StringList paths = strlist_from_lines(arena, filenames);
-    for (size_t i = 0; i < paths.count; i++) {
-        if (str_starts_with(paths.items[i], S("~/"))) {
-            paths.items[i] = str_concat(arena, home, str_slice(paths.items[i], 1, paths.items[i].len));
+    StringList records = rows.len == 0 ? (StringList){ 0 } : str_split(arena, rows, '\x1e');
+    Attachment *items = arena_push(arena, (records.count + 1) * sizeof *items);
+    size_t n = 0;
+    for (size_t i = 0; i < records.count; i++) {
+        StringList fields = str_split(arena, records.items[i], '\x1f');
+        if (fields.count != ATTACHMENT_FIELDS) {
+            continue;
         }
+        String path = fields.items[0];
+        if (str_starts_with(path, S("~/"))) {
+            path = str_concat(arena, home, str_slice(path, 1, path.len));
+        }
+        int64_t bytes = 0;
+        (void)str_parse_i64(fields.items[4], &bytes);
+        FileInfo info;
+        bool exists = file_info_follow(path, &info, nullptr) == ERR_OK && info.exists;
+        items[n++] = (Attachment){
+            .path = path,
+            .filename = fields.items[0],
+            .transfer_name = fields.items[1],
+            .uti = fields.items[2],
+            .mime_type = fields.items[3],
+            .total_bytes = bytes,
+            .is_sticker = str_equal(fields.items[5], S("1")),
+            .missing = !exists,
+        };
     }
-    return paths;
+    *attachments = items;
+    *count = n;
 }
 
 // message_text prefers the text column; newer messages leave it empty and keep
@@ -202,11 +238,16 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
         items[n++] = (Chat){
             .id = sqlite3_column_int64(statement, 0),
             .name = column_text(arena, statement, 1),
-            .last_message_unix = apple_date_to_unix(sqlite3_column_int64(statement, 2)),
+            .last_message_ms = apple_date_to_unix_ms(sqlite3_column_int64(statement, 2)),
             .named = sqlite3_column_int(statement, 3) != 0,
             .participants = strlist_from_lines(arena, column_text(arena, statement, 4)),
             .guid = column_text(arena, statement, 5),
             .unread_count = (size_t)sqlite3_column_int64(statement, 6),
+            .identifier = column_text(arena, statement, 7),
+            .service = column_text(arena, statement, 8),
+            .account_id = column_text(arena, statement, 9),
+            .account_login = column_text(arena, statement, 10),
+            .last_addressed_handle = column_text(arena, statement, 11),
         };
     }
     sqlite3_finalize(statement);
@@ -223,12 +264,19 @@ Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t 
     return ERR_OK;
 }
 
+bool chat_is_group(const Chat *chat)
+{
+    return str_contains(chat->identifier, S(";+;")) || str_contains(chat->guid, S(";+;"));
+}
+
 static String reaction_emoji(int kind, String custom)
 {
     return kind == REACTION_CUSTOM_EMOJI ? custom : S(REACTION_EMOJI[kind]);
 }
 
-// reactions_now replays rows of "type\tfrom_me\thandle\temoji", oldest first,
+enum { REACTION_FIELDS = 6 };
+
+// reactions_now replays rows of "type\tfrom_me\thandle\temoji\tid\tdate", oldest first,
 // so a tapback taken back, or replaced by the same person's next one, is gone.
 static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_t *count)
 {
@@ -238,10 +286,14 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
     for (size_t i = 0; i < lines.count; i++) {
         StringList fields = str_split(arena, lines.items[i], '\t');
         int64_t type;
-        if (fields.count != 4 || !str_parse_i64(fields.items[0], &type)) {
+        int64_t id;
+        int64_t date;
+        if (fields.count != REACTION_FIELDS || !str_parse_i64(fields.items[0], &type) ||
+            !str_parse_i64(fields.items[4], &id) || !str_parse_i64(fields.items[5], &date)) {
             continue;
         }
-        Reaction reaction = { .from_me = str_equal(fields.items[1], S("1")) };
+        Reaction reaction = { .id = id, .from_me = str_equal(fields.items[1], S("1")),
+                              .sent_ms = apple_date_to_unix_ms(date) };
         reaction.sender = reaction.from_me ? (String){ 0 } : fields.items[2];
         for (size_t j = 0; j < n; j++) {
             if (items[j].from_me == reaction.from_me && str_equal(items[j].sender, reaction.sender)) {
@@ -252,6 +304,7 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
         int64_t kind = type - REACTION_ADDED;
         if (kind >= 0 && kind < REACTION_KINDS) {
             reaction.emoji = reaction_emoji((int)kind, fields.items[3]);
+            reaction.type = S(REACTION_TYPE[kind]);
             items[n++] = reaction;
         }
     }
@@ -275,15 +328,20 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
         *message = (Message){
             .id = sqlite3_column_int64(statement, 0),
             .chat_id = sqlite3_column_int64(statement, 1),
-            .sent_unix = apple_date_to_unix(sqlite3_column_int64(statement, 2)),
+            .sent_ms = apple_date_to_unix_ms(sqlite3_column_int64(statement, 2)),
             .from_me = from_me,
             .sender = from_me ? (String){ 0 } : column_text(arena, statement, 4),
             .text = message_text(arena, statement, 5, 6),
-            .attachments = attachment_paths(arena, home, column_text(arena, statement, 7)),
-            .edited = sqlite3_column_int(statement, 8) != 0,
-            .unsent = sqlite3_column_int(statement, 9) != 0,
+            .edited_ms = apple_date_to_unix_ms(sqlite3_column_int64(statement, 8)),
+            .unsent_ms = apple_date_to_unix_ms(sqlite3_column_int64(statement, 9)),
             .read = sqlite3_column_int(statement, 20) != 0,
+            .guid = column_text(arena, statement, 21),
+            .thread_originator_guid = column_text(arena, statement, 22),
+            .destination_caller_id = column_text(arena, statement, 23),
+            .read_ms = apple_date_to_unix_ms(sqlite3_column_int64(statement, 24)),
         };
+        read_attachments(arena, home, column_text(arena, statement, 7), &message->attachments,
+                         &message->attachment_count);
         message->event = message_event(sqlite3_column_int(statement, 15), sqlite3_column_int(statement, 16),
                                        sqlite3_column_int(statement, 17));
         message->group_title = column_text(arena, statement, 18);
@@ -294,6 +352,8 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
             message->removed = type >= REACTION_REMOVED;
             int kind = type - (message->removed ? REACTION_REMOVED : REACTION_ADDED);
             message->reaction = reaction_emoji(kind, column_text(arena, statement, 12));
+            message->reaction_type = S(REACTION_TYPE[kind]);
+            message->reacted_to_guid = column_text(arena, statement, 25);
             message->text = message_text(arena, statement, 13, 14);
         }
     }

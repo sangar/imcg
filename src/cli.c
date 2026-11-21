@@ -109,9 +109,9 @@ Error cli_parse(int argc, char **argv, Options *options, Err *err)
     return ERR_OK;
 }
 
-static void append_date(StringBuilder *builder, int64_t unix_seconds, bool utc)
+static void append_date(StringBuilder *builder, int64_t unix_ms, bool utc)
 {
-    time_t seconds = (time_t)unix_seconds;
+    time_t seconds = (time_t)(unix_ms / 1000);
     struct tm parts;
     char date[DATE_LEN];
     if (utc) {
@@ -131,11 +131,11 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
         str_builder_append_format(&line, "{\"id\":%lld,\"name\":", (long long)chat->id);
         json_append_quoted(&line, chat->name);
         str_builder_append(&line, S(",\"last_message_at\":\""));
-        append_date(&line, chat->last_message_unix, true);
+        append_date(&line, chat->last_message_ms, true);
         str_builder_append_format(&line, "\",\"unread\":%zu}\n", chat->unread_count);
     } else {
         str_builder_append_format(&line, "%lld\t", (long long)chat->id);
-        append_date(&line, chat->last_message_unix, false);
+        append_date(&line, chat->last_message_ms, false);
         str_builder_append_char(&line, '\t');
         str_builder_append(&line, chat->name);
         str_builder_append_char(&line, '\n');
@@ -177,7 +177,7 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
     if (json) {
         str_builder_append_format(&line, "{\"id\":%lld,\"chat_id\":%lld,\"sent_at\":\"", (long long)message->id,
                                   (long long)message->chat_id);
-        append_date(&line, message->sent_unix, true);
+        append_date(&line, message->sent_ms, true);
         str_builder_append_format(&line, "\",\"from_me\":%s,\"sender\":", message->from_me ? "true" : "false");
         json_append_nullable(&line, message->sender);
         str_builder_append(&line, S(",\"sender_name\":"));
@@ -185,12 +185,12 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
         str_builder_append(&line, S(",\"text\":"));
         json_append_quoted(&line, message->text);
         str_builder_append(&line, S(",\"attachments\":["));
-        for (size_t i = 0; i < message->attachments.count; i++) {
+        for (size_t i = 0; i < message->attachment_count; i++) {
             str_builder_append(&line, i == 0 ? S("") : S(","));
-            json_append_quoted(&line, message->attachments.items[i]);
+            json_append_quoted(&line, message->attachments[i].path);
         }
         str_builder_append_format(&line, "],\"edited\":%s,\"unsent\":%s,\"reactions\":[",
-                                  message->edited ? "true" : "false", message->unsent ? "true" : "false");
+                                  message->edited_ms != 0 ? "true" : "false", message->unsent_ms != 0 ? "true" : "false");
         for (size_t i = 0; i < message->reaction_count; i++) {
             const Reaction *reaction = &message->reactions[i];
             str_builder_append(&line, i == 0 ? S("{\"emoji\":") : S(",{\"emoji\":"));
@@ -217,7 +217,7 @@ String cli_format_message(Arena *arena, const Message *message, bool json, bool 
     if (with_chat) {
         str_builder_append_format(&line, "%lld\t", (long long)message->chat_id);
     }
-    append_date(&line, message->sent_unix, false);
+    append_date(&line, message->sent_ms, false);
     str_builder_append_char(&line, '\t');
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
     str_builder_append(&line, cli_person(&sender));
@@ -269,14 +269,16 @@ String cli_message_body(Arena *arena, const Message *message)
         return event_text(arena, message);
     }
     StringList parts = { 0 };
-    if (message->unsent) {
+    if (message->unsent_ms != 0) {
         strlist_push(arena, &parts, S("(unsent)"));
     }
     if (message->text.len > 0) {
         strlist_push(arena, &parts, message->text);
     }
-    strlist_push_all(arena, &parts, message->attachments);
-    if (message->edited && !message->unsent) {
+    for (size_t i = 0; i < message->attachment_count; i++) {
+        strlist_push(arena, &parts, message->attachments[i].path);
+    }
+    if (message->edited_ms != 0 && message->unsent_ms == 0) {
         strlist_push(arena, &parts, S("(edited)"));
     }
     if (message->reaction_count > 0) {

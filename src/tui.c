@@ -122,7 +122,7 @@ static void draw_chats(const Tui *tui, Screen *screen, Rect area)
 static String message_line(Arena *arena, const Message *message, bool shows_read)
 {
     char time_text[8];
-    time_t seconds = (time_t)message->sent_unix;
+    time_t seconds = (time_t)(message->sent_ms / 1000);
     struct tm parts;
     localtime_r(&seconds, &parts);
     strftime(time_text, sizeof time_text, "%H:%M", &parts);
