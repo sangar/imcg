@@ -45,14 +45,15 @@ static const char *const REACTION_TYPE[REACTION_KINDS] = { "love", "like", "disl
 // The columns read_messages expects; m is the message, t the message a tapback reacts to.
 #define MESSAGE_SELECT                                                                                         \
     "SELECT m.ROWID, cmj.chat_id, m.date, m.is_from_me, COALESCE(h.id, ''), m.text, m.attributedBody,"         \
-    " (SELECT group_concat(a.filename || char(31) || COALESCE(a.transfer_name, '') || char(31)"               \
+    " (SELECT group_concat(COALESCE(a.filename, '') || char(31) || COALESCE(a.transfer_name, '') || char(31)"               \
     "   || COALESCE(a.uti, '') || char(31) || COALESCE(a.mime_type, '') || char(31)"                          \
     "   || COALESCE(a.total_bytes, 0) || char(31) || COALESCE(a.is_sticker, 0), char(30))"                    \
     "  FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id"                     \
     "  WHERE maj.message_id = m.ROWID),"                                                                      \
     " COALESCE(m.date_edited, 0), COALESCE(m.date_retracted, 0),"                                              \
     " (SELECT group_concat(r.associated_message_type || char(9) || r.is_from_me || char(9)"                    \
-    "   || COALESCE(rh.id, '') || char(9) || COALESCE(r.associated_message_emoji, '') || char(9) || r.ROWID"     \
+    "   || CASE WHEN r.is_from_me THEN COALESCE(r.destination_caller_id, '') ELSE COALESCE(rh.id, '') END"         \
+    "   || char(9) || COALESCE(r.associated_message_emoji, '') || char(9) || r.ROWID"     \
     "   || char(9) || r.date, char(10) ORDER BY r.date)"                                                        \
     "  FROM message r LEFT JOIN handle rh ON rh.ROWID = r.handle_id"                                           \
     "  WHERE r.associated_message_guid IN ('p:0/' || m.guid, 'bp:' || m.guid)),"                                                                      \
@@ -115,6 +116,8 @@ static const char MESSAGES_BETWEEN_SQL[] =
                    " AND m.ROWID > :after AND m.ROWID <= :through" MESSAGE_KEPT " ORDER BY m.ROWID";
 static const char LAST_MESSAGE_ID_SQL[] = "SELECT COALESCE(MAX(ROWID), 0) FROM message";
 
+// unix_ms_to_apple_date needs unix_ms within CLI_MAX_YEAR, past which the
+// nanoseconds overflow.
 static int64_t unix_ms_to_apple_date(int64_t unix_ms)
 {
     return (unix_ms - APPLE_EPOCH_UNIX * 1000) * NANOSECONDS_PER_MS;
@@ -307,9 +310,9 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
         }
         Reaction reaction = { .id = id, .from_me = str_equal(fields.items[1], S("1")),
                               .sent_ms = apple_date_to_unix_ms(date) };
-        reaction.sender = reaction.from_me ? (String){ 0 } : fields.items[2];
+        reaction.sender = fields.items[2];
         for (size_t j = 0; j < n; j++) {
-            if (items[j].from_me == reaction.from_me && str_equal(items[j].sender, reaction.sender)) {
+            if (items[j].from_me == reaction.from_me && (reaction.from_me || str_equal(items[j].sender, reaction.sender))) {
                 items[j] = items[--n];
                 break;
             }
@@ -367,7 +370,7 @@ static void reactions_now(Arena *arena, String rows, Reaction **reactions, size_
             message->reaction = reaction_emoji(kind, column_text(arena, statement, 12));
             message->reaction_type = S(REACTION_TYPE[kind]);
             message->reacted_to_guid = column_text(arena, statement, 25);
-            message->text = message_text(arena, statement, 13, 14);
+            message->reacted_to_text = message_text(arena, statement, 13, 14);
         }
     }
     sqlite3_finalize(statement);

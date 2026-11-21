@@ -5,7 +5,8 @@
 // WATCH_POLL_MS is how often watch looks for new messages by default. File
 // events cannot replace it: FSEvents reports a change when the writer closes
 // the file, and Messages.app keeps chat.db-wal open.
-enum { WATCH_POLL_MS = 250 };
+// WATCH_MIN_POLL_MS keeps a short --debounce, such as 0, from spinning.
+enum { WATCH_POLL_MS = 250, WATCH_MIN_POLL_MS = 10 };
 
 // MessageWatch follows new messages by reading those above the last one seen.
 // behind is whether more messages were waiting after the last read.

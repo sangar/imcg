@@ -104,7 +104,7 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
         chatdb_history(db, arena, chat.ids, chat.id_count, options->limit, &filter, &messages, &count, &err) != ERR_OK) {
         return fail(&err);
     }
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = count; i-- > 0;) {
         contacts_name_people(contacts, arena, &messages[i]);
         print(cli_format_message(arena, &messages[i], &chat, options->json, options->attachments));
     }
@@ -127,7 +127,7 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
     }
     for (;;) {
         if (!watch.behind) {
-            clock_sleep_ms(options->poll_ms);
+            clock_sleep_ms(options->poll_ms > WATCH_MIN_POLL_MS ? options->poll_ms : WATCH_MIN_POLL_MS);
         }
         ArenaMark mark = arena_mark(arena);
         Message *messages;

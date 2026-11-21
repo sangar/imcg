@@ -1,6 +1,6 @@
 # Plan: imsg's input and output
 
-imcg takes the same command lines as [steipete/imsg](https://github.com/steipete/imsg) for the commands they share, and prints the same text and NDJSON, so a script written for imsg runs against imcg. Mapped from imsg's `main` on 21 November 2026.
+imcg takes the same command lines as [steipete/imsg](https://github.com/steipete/imsg) for the commands they share, and prints the same text and NDJSON, so a script written for imsg runs against imcg. Mapped from imsg's `main` on 21 November 2026; where imsg's code and its docs disagree, imcg follows the code.
 
 ## Scope
 
@@ -35,15 +35,15 @@ watch    the same, and for a tapback: <time> [recv] <sender> added|removed <emoj
 send     sent
 ```
 
-`<body>` is `[unsent]`, `[edited] <text>` or the text; imcg's system message text where the text is empty. A message with attachments is followed by `  (<n> attachment[s])`, or with `--attachments` one line per file: `  attachment: name=<name> mime=<mime> missing=<bool> path=<path>`.
+`<body>` is `[unsent]`, `[edited] <text>` or the text; imcg's system message text where the text is empty. `history` prints the newest first. A message with attachments is followed by `  (<n> attachment[s])`, or with `--attachments` one line per file: `  attachment: name=<name> mime=<mime> missing=<bool> path=<path>`.
 
 JSON, one object per line; strings that do not apply are left out, not null:
 
-- **Chat:** `id`, `name`, `identifier`, `guid`, `service`, `last_message_at`, `display_name`, `contact_name`, `is_group`, `participants`, `account_id`, `account_login`, `last_addressed_handle`, `unread_count`.
+- **Chat:** `id`, `name` (display name, else identifier), `identifier`, `guid`, `service`, `last_message_at`, `display_name` (always, empty for none), `contact_name`, `is_group`, `participants`, `account_id`, `account_login`, `last_addressed_handle`, `unread_count`.
 - **Message:** `id`, `chat_id`, `chat_identifier`, `chat_guid`, `chat_name`, `participants`, `is_group`, `guid`, `reply_to_guid`, `thread_originator_guid`, `destination_caller_id`, `sender` (your `destination_caller_id` for your own), `sender_name`, `is_from_me`, `text`, `created_at`, `attachments`, `reactions`, `is_read` and `date_read` (received only), `edited_at`, `unsent_at`; plus imcg's `event`, `member`, `member_name` and `group_title` when set.
 - **Attachment:** `filename`, `transfer_name`, `uti`, `mime_type`, `total_bytes`, `is_sticker`, `original_path`, `missing`.
 - **Reaction** in `reactions`: `id`, `type`, `emoji`, `sender`, `sender_name`, `is_from_me`, `created_at`.
-- **Tapback event** from `watch --reactions`: the message object plus `is_reaction`, `reaction_type`, `reaction_emoji` (custom only), `is_reaction_add`, `reacted_to_guid`.
+- **Tapback event** from `watch --reactions`: the message object plus `is_reaction`, `reaction_type`, `reaction_emoji`, `is_reaction_add`, `reacted_to_guid`.
 - **Send:** `{"status":"sent"}`.
 
 This replaces imcg's own JSON and text output; the TUI is unchanged.
@@ -51,7 +51,9 @@ This replaces imcg's own JSON and text output; the TUI is unchanged.
 ## Known differences
 
 - **Merged chats.** `id` and `chat_id` are the merged chat's, the newest of a person's chats, as imcg has always shown them; imsg lists each chat.db chat.
-- **A tapback's `text`** is the text of the message it reacts to, not the tapback row's own "Liked …" text.
+- **Your own message's `sender`** is empty when chat.db has no `destination_caller_id`; imsg falls back to the row's handle, which for a 1:1 chat is the recipient.
+- **`--debounce`** below 10ms polls every 10ms, so 0 does not spin.
+- **`--start` and `--end`** take years 1970 to 2200.
 - **`--service auto`** is iMessage; imsg picks SMS for a handle chat.db has only seen over SMS, and retries a failed iMessage text over SMS.
 - **Unsent** comes only from `date_retracted`; imsg also reads retracted parts from `message_summary_info`.
 - **`watch` reports no edits or unsends** of earlier messages (`type: "edited"`), only new rows.

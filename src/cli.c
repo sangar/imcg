@@ -115,7 +115,8 @@ bool cli_parse_time(String text, int64_t *unix_ms)
     if (!parse_digits(p, 4, &year) || p[4] != '-' || !parse_digits(p + 5, 2, &month) || p[7] != '-' ||
         !parse_digits(p + 8, 2, &day) || (p[10] != 'T' && p[10] != 't') || !parse_digits(p + 11, 2, &hour) ||
         p[13] != ':' || !parse_digits(p + 14, 2, &minute) || p[16] != ':' || !parse_digits(p + 17, 2, &second) ||
-        month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) {
+        year < CLI_MIN_YEAR || year > CLI_MAX_YEAR || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 ||
+        minute > 59 || second > 59) {
         return false;
     }
     p += 19;
@@ -140,7 +141,8 @@ bool cli_parse_time(String text, int64_t *unix_ms)
         offset_minutes = 0;
     } else if ((*p == '+' || *p == '-') && strlen(p) == 6 && p[3] == ':') {
         int offset_hours, offset_mins;
-        if (!parse_digits(p + 1, 2, &offset_hours) || !parse_digits(p + 4, 2, &offset_mins)) {
+        if (!parse_digits(p + 1, 2, &offset_hours) || !parse_digits(p + 4, 2, &offset_mins) || offset_hours > 23 ||
+            offset_mins > 59) {
             return false;
         }
         offset_minutes = (offset_hours * 60 + offset_mins) * (*p == '-' ? -1 : 1);
@@ -153,7 +155,13 @@ bool cli_parse_time(String text, int64_t *unix_ms)
     parts.tm_hour = hour;
     parts.tm_min = minute;
     parts.tm_sec = second;
-    int64_t seconds = (int64_t)timegm(&parts) - (int64_t)offset_minutes * 60;
+    time_t local = timegm(&parts);
+    struct tm back;
+    gmtime_r(&local, &back);
+    if (back.tm_mday != day) {
+        return false;
+    }
+    int64_t seconds = (int64_t)local - (int64_t)offset_minutes * 60;
     *unix_ms = seconds * 1000 + ms;
     return true;
 }
@@ -273,6 +281,18 @@ static void set_switch(Flag flag, Options *options)
     options->reactions |= flag == FLAG_REACTIONS;
 }
 
+// add_participants appends handles to those of an earlier --participants.
+[[nodiscard]] static Error add_participants(char **handles, size_t count, Options *options, Err *err)
+{
+    if (count > CLI_MAX_PARTICIPANTS - options->participant_count) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "--participants takes up to %d handles", CLI_MAX_PARTICIPANTS);
+    }
+    for (size_t i = 0; i < count; i++) {
+        options->participants[options->participant_count++] = handles[i];
+    }
+    return ERR_OK;
+}
+
 // send_positionals takes imcg's own "send <to> [<text>]" and gives the index
 // of the first argument left.
 static int send_positionals(int argc, char **argv, uint32_t allowed, Options *options)
@@ -342,14 +362,14 @@ Error cli_parse(int argc, char **argv, Options *options, Err *err)
         } else if (flag == 0) {
             return err_set(err, ERR_INVALID_ARGUMENT, "unexpected '%s'", argv[i]);
         } else if (flag == FLAG_PARTICIPANTS) {
-            options->participants = &argv[i + 1];
+            int first = i + 1;
             while (i + 1 < argc && argv[i + 1][0] != '-') {
-                options->participant_count++;
                 i++;
             }
-            if (options->participant_count == 0) {
+            if (i < first) {
                 return err_set(err, ERR_INVALID_ARGUMENT, "--participants needs a handle");
             }
+            error = add_participants(&argv[first], (size_t)(i + 1 - first), options, err);
         } else if (flag_takes_value(flag)) {
             if (i + 1 >= argc) {
                 return err_set(err, ERR_INVALID_ARGUMENT, "%s needs a value", argv[i]);
@@ -453,6 +473,12 @@ static String chat_contact_name(const Chat *chat)
     return chat->named || chat_is_group(chat) || str_equal(chat->name, chat->identifier) ? (String){ 0 } : chat->name;
 }
 
+// chat_raw_name is imsg's name for a chat: its display name, else its identifier.
+static String chat_raw_name(const Chat *chat)
+{
+    return chat->named ? chat->name : chat->identifier;
+}
+
 String cli_format_chat(Arena *arena, const Chat *chat, bool json)
 {
     StringBuilder line = str_builder_create(arena, 256);
@@ -465,12 +491,12 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
     }
     JsonObject object = { .builder = &line };
     json_int(&object, "id", chat->id);
-    json_string_always(&object, "name", chat->name);
+    json_string_always(&object, "name", chat_raw_name(chat));
     json_string_always(&object, "identifier", chat->identifier);
     json_string_always(&object, "service", chat->service);
     json_time(&object, "last_message_at", chat->last_message_ms);
     json_string(&object, "guid", chat->guid);
-    json_string(&object, "display_name", chat->named ? chat->name : (String){ 0 });
+    json_string_always(&object, "display_name", chat->named ? chat->name : (String){ 0 });
     json_string(&object, "contact_name", chat_contact_name(chat));
     json_bool(&object, "is_group", chat_is_group(chat));
     json_strings(&object, "participants", chat->participants);
@@ -530,7 +556,7 @@ static void json_reaction(StringBuilder *line, const Reaction *reaction)
     json_string_always(&object, "type", reaction->type);
     json_string_always(&object, "emoji", reaction->emoji);
     json_string_always(&object, "sender", reaction->sender);
-    json_string(&object, "sender_name", reaction->sender_name);
+    json_string(&object, "sender_name", reaction->from_me ? (String){ 0 } : reaction->sender_name);
     json_bool(&object, "is_from_me", reaction->from_me);
     json_time(&object, "created_at", reaction->sent_ms);
     json_end(&object);
@@ -545,7 +571,7 @@ static String format_message_json(Arena *arena, const Message *message, const Ch
     json_int(&object, "chat_id", chat->id);
     json_string(&object, "chat_identifier", chat->identifier);
     json_string(&object, "chat_guid", chat->guid);
-    json_string(&object, "chat_name", chat->name);
+    json_string(&object, "chat_name", chat_raw_name(chat));
     json_strings(&object, "participants", chat->participants);
     json_bool(&object, "is_group", chat_is_group(chat));
     json_string_always(&object, "guid", message->guid);
@@ -580,7 +606,7 @@ static String format_message_json(Arena *arena, const Message *message, const Ch
     if (message->reaction.len > 0) {
         json_bool(&object, "is_reaction", true);
         json_string_always(&object, "reaction_type", message->reaction_type);
-        json_string(&object, "reaction_emoji", str_equal(message->reaction_type, S("custom")) ? message->reaction : (String){ 0 });
+        json_string(&object, "reaction_emoji", message->reaction);
         json_bool(&object, "is_reaction_add", !message->removed);
         json_string_always(&object, "reacted_to_guid", message->reacted_to_guid);
     }
@@ -676,7 +702,7 @@ String cli_message_body(Arena *arena, const Message *message)
     if (message->reaction.len > 0) {
         return str_format(arena, "%s %.*s %s “%.*s”", message->removed ? "removed" : "reacted",
                           (int)message->reaction.len, message->reaction.data, message->removed ? "from" : "to",
-                          (int)message->text.len, message->text.data);
+                          (int)message->reacted_to_text.len, message->reacted_to_text.data);
     }
     if (message->event != EVENT_NONE) {
         return event_text(arena, message);

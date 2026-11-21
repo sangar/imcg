@@ -257,8 +257,8 @@ static void new_messages_are_watched(Checks *checks, Arena *arena)
     check(checks, read && count == 2 && messages[0].id == 5 && messages[0].chat_id == 2,
           "a new message is reported with its chat");
     check(checks, read && count == 2 && str_equal(messages[1].reaction, S("👍")) && !messages[1].removed &&
-                      str_equal(messages[1].text, S("New")),
-          "a new tapback is reported with the text it reacts to");
+                      str_equal(messages[1].reacted_to_text, S("New")) && str_equal(messages[1].text, S("Liked “New”")),
+          "a new tapback is reported with its own text and the text it reacts to");
     check(checks, read && count == 2 && str_equal(messages[1].reaction_type, S("like")) &&
                       str_equal(messages[1].reacted_to_guid, S("msg-5")),
           "a new tapback has its type and the guid it reacts to");
@@ -296,10 +296,17 @@ static void messages_are_filtered(Checks *checks, Arena *arena)
     read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 1, &from_them, &messages, &count, nullptr) == ERR_OK;
     check(checks, read && count == 1 && messages[0].id == 1, "the limit applies after --participants");
 
+    chatdb_fixture_add(writer, (FixtureMessage){ .id = 5, .chat = 1, .seconds = 400, .from_me = true, .reaction = 2001,
+                                                 .reacts_to = 1 });
+    read = opened && chatdb_history(db, arena, (int64_t[]){ 1 }, 1, 10, &(MessageFilter){ 0 }, &messages, &count, nullptr) == ERR_OK;
+    check(checks, read && count == 2 && messages[0].reaction_count == 2 && messages[0].reactions[1].from_me &&
+                      str_equal(messages[0].reactions[1].sender, S("me@example.com")),
+          "your own tapback comes from the handle you sent it from");
+
     MessageWatch watch;
     bool watching = opened && message_watch_open(db, nullptr, 0, from_me, 1, &watch, nullptr) == ERR_OK &&
                     message_watch_next(&watch, arena, &messages, &count, nullptr) == ERR_OK;
-    check(checks, watching && count == 1 && messages[0].id == 2 && watch.last_id == 4 && !watch.behind,
+    check(checks, watching && count == 2 && messages[0].id == 2 && messages[1].id == 5 && watch.last_id == 5 && !watch.behind,
           "watching from a rowid replays what the filter keeps, and moves past what it leaves out");
     if (opened) {
         chatdb_close(db);
@@ -479,6 +486,13 @@ static void imsg_command_lines_are_parsed(Checks *checks)
     check(checks, parse_rejects("watch --participants"), "--participants needs a handle");
     check(checks, parse_rejects("chats --reactions"), "chats does not take --reactions");
     check(checks, parse_rejects("history --since-rowid 3 --chat-id 1"), "history does not take --since-rowid");
+    check(checks,
+          parse("history --chat-id 1 --participants a --limit 2 --participants b c", &o) == ERR_OK &&
+              o.participant_count == 3 && strcmp(o.participants[0], "a") == 0 && strcmp(o.participants[2], "c") == 0,
+          "a second --participants adds to the first");
+    check(checks, parse_rejects("history --chat-id 1 --start 2026-02-31T00:00:00Z"), "a day the month lacks is rejected");
+    check(checks, parse_rejects("history --chat-id 1 --start 2026-11-21T10:00:00+24:00"), "an offset past 23 hours is rejected");
+    check(checks, parse_rejects("history --chat-id 1 --end 2300-01-01T00:00:00Z"), "a year past 2200 is rejected");
 }
 
 // write_address_book creates an address book like the Contacts app's, holding
@@ -718,9 +732,11 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           "a chat as JSON has imsg's fields, leaving out strings it does not have");
     Chat ola = { .id = 1, .name = S("Ola"), .identifier = S("+4700000001"), .guid = S("iMessage;-;+4700000001"),
                  .account_id = S("acct-1") };
-    check(checks, str_contains(cli_format_chat(arena, &ola, true), S("\"contact_name\":\"Ola\",\"is_group\":false")) &&
+    check(checks, str_contains(cli_format_chat(arena, &ola, true), S("{\"id\":1,\"name\":\"+4700000001\",")) &&
+                      str_contains(cli_format_chat(arena, &ola, true),
+                                   S("\"display_name\":\"\",\"contact_name\":\"Ola\",\"is_group\":false")) &&
                       str_contains(cli_format_chat(arena, &ola, true), S("\"account_id\":\"acct-1\"")),
-          "a 1:1 chat as JSON has its contact name and account fields");
+          "a 1:1 chat as JSON is named by its identifier, with an empty display name, its contact name and account fields");
 
     Message mine = { .id = 9, .chat_id = 2, .guid = S("msg-9"), .sent_ms = 1700000000000, .from_me = true,
                      .destination_caller_id = S("me@example.com"), .text = S("a\nb 👍"), .read = true };
@@ -789,7 +805,8 @@ static void output_is_formatted(Checks *checks, Arena *arena)
                         S("\"event\":\"member_added\",\"member\":\"+4700000001\",\"member_name\":\"Ola\"}\n")),
           "a system message as JSON has imcg's event fields");
 
-    Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .reaction_type = S("like"), .text = S("New"),
+    Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .reaction_type = S("like"),
+                        .text = S("Liked “New”"), .reacted_to_text = S("New"),
                         .reacted_to_guid = S("msg-5"), .sent_ms = 1700000000000 };
     check(checks,
           str_equal(cli_format_message(arena, &tapback, &ola, false, false),
@@ -797,9 +814,11 @@ static void output_is_formatted(Checks *checks, Arena *arena)
           "a tapback as text is imsg's reaction line");
     check(checks,
           str_contains(cli_format_message(arena, &tapback, &ola, true, false),
-                       S("\"is_reaction\":true,\"reaction_type\":\"like\",\"is_reaction_add\":true,"
-                         "\"reacted_to_guid\":\"msg-5\"")),
-          "a tapback as JSON has imsg's reaction fields");
+                       S("\"text\":\"Liked “New”\"")) &&
+              str_contains(cli_format_message(arena, &tapback, &ola, true, false),
+                           S("\"is_reaction\":true,\"reaction_type\":\"like\",\"reaction_emoji\":\"👍\","
+                             "\"is_reaction_add\":true,\"reacted_to_guid\":\"msg-5\"")),
+          "a tapback as JSON has its own text and imsg's reaction fields");
     Message custom = { .reaction = S("🎉"), .reaction_type = S("custom"), .removed = true, .from_me = true };
     check(checks,
           str_contains(cli_format_message(arena, &custom, &ola, true, false),

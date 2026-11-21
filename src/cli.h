@@ -9,8 +9,13 @@ typedef enum Command { COMMAND_CHATS, COMMAND_HISTORY, COMMAND_WATCH, COMMAND_SE
 
 // Options is a parsed command line, taking imsg's flags. chat_id is 0 when
 // watch follows every chat or send goes elsewhere; db is empty for the default
-// chat.db; participants point into argv; start_ms and end_ms are 0 when not
+// chat.db; participants point into argv, from every --participants; start_ms and end_ms are 0 when not
 // given; poll_ms is how often watch reads, from --debounce.
+// CLI_MAX_PARTICIPANTS is how many --participants arguments are taken; each
+// may also be a comma-separated list. Times are kept between CLI_MIN_YEAR and
+// CLI_MAX_YEAR, where chat.db's nanosecond dates do not overflow.
+enum { CLI_MAX_PARTICIPANTS = 64, CLI_MIN_YEAR = 1970, CLI_MAX_YEAR = 2200 };
+
 typedef struct Options {
     Command command;
     int64_t chat_id;
@@ -19,7 +24,7 @@ typedef struct Options {
     String db;
     bool no_contacts;
     bool unread_only;
-    char **participants;
+    char *participants[CLI_MAX_PARTICIPANTS];
     size_t participant_count;
     int64_t start_ms;
     int64_t end_ms;

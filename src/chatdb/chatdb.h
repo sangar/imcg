@@ -41,8 +41,8 @@ bool chat_is_group(const Chat *chat);
 
 // Reaction is one tapback on a message: emoji is ❤️, 👍, 👎, 😂, ‼️, ❓ or the
 // emoji picked, and type its name: love, like, dislike, laugh, emphasis,
-// question or custom. sender is empty when from_me; sender_name is left for
-// the caller.
+// question or custom. sender is the handle it came from, yours when from_me;
+// sender_name is left for the caller.
 typedef struct Reaction {
     int64_t id;
     String emoji;
@@ -93,9 +93,9 @@ typedef enum SystemEvent {
 // group_title is the group's new name.
 //
 // When reaction is set, the row is a tapback instead, as `watch` reports it:
-// reaction_type is its name, text is the text of the message reacted to,
-// reacted_to_guid that message's guid, and removed means the tapback was
-// taken back.
+// reaction_type is its name, text the tapback row's own, such as "Liked “Hi”",
+// reacted_to_text and reacted_to_guid the text and guid of the message reacted
+// to, and removed means the tapback was taken back.
 typedef struct Message {
     int64_t id;
     int64_t chat_id;
@@ -122,6 +122,7 @@ typedef struct Message {
     String reaction;
     String reaction_type;
     String reacted_to_guid;
+    String reacted_to_text;
     bool removed;
 } Message;
 
