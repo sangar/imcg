@@ -336,17 +336,20 @@ static void sending_passes_text_as_data(Checks *checks, Arena *arena)
     error = run_with_text(arena, "error \"no such buddy\"", S("x"), &output, &err);
     check(checks, error == ERR_PLATFORM && strstr(err.msg, "no such buddy") != NULL, "an AppleScript error is passed on");
 
-    check(checks, message_send(arena, S(""), CONTENT_TEXT, S("x"), nullptr) == ERR_INVALID_ARGUMENT,
+    check(checks, str_contains(send_script(arena, SERVICE_SMS, CONTENT_TEXT), S("service type = SMS")) &&
+                      str_contains(send_script(arena, SERVICE_AUTO, CONTENT_TEXT), S("service type = iMessage")),
+          "--service sms sends through the SMS account, and auto through iMessage");
+    check(checks, message_send(arena, S(""), SERVICE_AUTO, CONTENT_TEXT, S("x"), nullptr) == ERR_INVALID_ARGUMENT,
           "a recipient is required");
     check(checks,
           recipient_is_handle(S("+47 000 00 001")) && recipient_is_handle(S("a@b.no")) &&
               !recipient_is_handle(S("Hiking")),
           "a chat name is not a handle");
-    check(checks, message_send(arena, S("+4700000001"), CONTENT_TEXT, S(""), nullptr) == ERR_INVALID_ARGUMENT,
+    check(checks, message_send(arena, S("+4700000001"), SERVICE_AUTO, CONTENT_TEXT, S(""), nullptr) == ERR_INVALID_ARGUMENT,
           "a text is required");
-    check(checks, message_send(arena, S("+4700000001"), CONTENT_FILE, S("out/no-such-file"), nullptr) == ERR_NOT_FOUND,
+    check(checks, message_send(arena, S("+4700000001"), SERVICE_AUTO, CONTENT_FILE, S("out/no-such-file"), nullptr) == ERR_NOT_FOUND,
           "a missing file is not sent");
-    check(checks, message_send(arena, S("+4700000001"), CONTENT_FILE, S("out"), nullptr) == ERR_NOT_FOUND,
+    check(checks, message_send(arena, S("+4700000001"), SERVICE_AUTO, CONTENT_FILE, S("out"), nullptr) == ERR_NOT_FOUND,
           "a directory is not sent");
     String staged;
     String original;

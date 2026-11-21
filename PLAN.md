@@ -57,5 +57,5 @@ Each step ends with `./nob ci` green and a commit.
 3. [x] **Print chats and messages as imsg does.** `cli_format_chat` and `cli_format_message` give imsg's text and JSON. Check: lines compared whole against imsg's format.
 4. [x] **Filter.** `--db`, `--no-contacts`, `--unread-only`, `--participants`, `--start`, `--end` and `--attachments`. Check: fixture tests per filter.
 5. [x] **Watch.** `--since-rowid`, tapbacks only with `--reactions` and printed as imsg does, `--debounce` as the poll interval. Check: watch tests against a fixture with an open writer.
-6. [ ] **Send.** `--to`, `--chat-id`, `--chat-identifier`, `--chat-guid`, `--text`, `--file`, `--service`, printing `sent` or `{"status":"sent"}`. Check: parse tests; delivery by hand.
+6. [x] **Send.** `--to`, `--chat-id`, `--chat-identifier`, `--chat-guid`, `--text`, `--file`, `--service`, printing `sent` or `{"status":"sent"}`. Check: parse tests; delivery by hand.
 7. [ ] **Docs.** README and ROADMAP describe the new command lines.

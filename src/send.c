@@ -6,14 +6,15 @@
 // Messages.app can take a while to launch before it answers.
 enum { SEND_TIMEOUT_MS = 30000 };
 
-// The scripts' %s is what to send: the text, or the file at that path.
+// The scripts' last %s is what to send: the text, or the file at that path.
 static const char SEND_TO_CHAT_SCRIPT[] = "on run argv\n"
                                           "    tell application \"Messages\" to send %s to chat id (item 1 of argv)\n"
                                           "end run\n";
 
+// The handle script's first %s is the service type, iMessage or SMS.
 static const char SEND_SCRIPT[] = "on run argv\n"
                                   "    tell application \"Messages\"\n"
-                                  "        set targetService to 1st account whose service type = iMessage\n"
+                                  "        set targetService to 1st account whose service type = %s\n"
                                   "        send %s to participant (item 1 of argv) of targetService\n"
                                   "    end tell\n"
                                   "end run\n";
@@ -126,7 +127,8 @@ static String attachments_root(Arena *arena)
     return stage_attachment(arena, content, attachments_root(arena), argument, err);
 }
 
-[[nodiscard]] static Error send_content(Arena *arena, const char *script, String target, Content kind, String content,
+// send_content runs script, which sends its second argument to its first.
+[[nodiscard]] static Error send_content(Arena *arena, String script, String target, Content kind, String content,
                                         Err *err)
 {
     String argument;
@@ -138,18 +140,24 @@ static String attachments_root(Arena *arena)
     strlist_push(arena, &arguments, target);
     strlist_push(arena, &arguments, argument);
     String output;
-    return run_applescript(arena, str_format(arena, script, CONTENT_SCRIPT[kind]).data, arguments, &output, err);
+    return run_applescript(arena, script.data, arguments, &output, err);
 }
 
-Error message_send(Arena *arena, String to, Content kind, String content, Err *err)
+static String send_script(Arena *arena, Service service, Content kind)
+{
+    return str_format(arena, SEND_SCRIPT, service == SERVICE_SMS ? "SMS" : "iMessage", CONTENT_SCRIPT[kind]);
+}
+
+Error message_send(Arena *arena, String to, Service service, Content kind, String content, Err *err)
 {
     if (to.len == 0) {
         return err_set(err, ERR_INVALID_ARGUMENT, "a recipient is needed");
     }
-    return send_content(arena, SEND_SCRIPT, to, kind, content, err);
+    return send_content(arena, send_script(arena, service, kind), to, kind, content, err);
 }
 
 Error message_send_to_chat(Arena *arena, String chat_guid, Content kind, String content, Err *err)
 {
-    return send_content(arena, SEND_TO_CHAT_SCRIPT, chat_guid, kind, content, err);
+    return send_content(arena, str_format(arena, SEND_TO_CHAT_SCRIPT, CONTENT_SCRIPT[kind]), chat_guid, kind, content,
+                        err);
 }

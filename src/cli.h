@@ -3,10 +3,9 @@
 #include <stdint.h>
 
 #include "chatdb/chatdb.h"
+#include "send.h"
 
 typedef enum Command { COMMAND_CHATS, COMMAND_HISTORY, COMMAND_WATCH, COMMAND_SEND, COMMAND_TUI } Command;
-
-typedef enum Service { SERVICE_AUTO, SERVICE_IMESSAGE, SERVICE_SMS } Service;
 
 // Options is a parsed command line, taking imsg's flags. chat_id is 0 when
 // watch follows every chat or send goes elsewhere; db is empty for the default
