@@ -6,27 +6,60 @@
 
 typedef enum Command { COMMAND_CHATS, COMMAND_HISTORY, COMMAND_WATCH, COMMAND_SEND, COMMAND_TUI } Command;
 
-// Options is a parsed command line. chat_id is 0 when watch follows every chat.
+typedef enum Service { SERVICE_AUTO, SERVICE_IMESSAGE, SERVICE_SMS } Service;
+
+// Options is a parsed command line, taking imsg's flags. chat_id is 0 when
+// watch follows every chat or send goes elsewhere; db is empty for the default
+// chat.db; participants point into argv; start_ms and end_ms are 0 when not
+// given; poll_ms is how often watch reads, from --debounce.
 typedef struct Options {
     Command command;
     int64_t chat_id;
     size_t limit;
     bool json;
+    String db;
+    bool no_contacts;
+    bool unread_only;
+    char **participants;
+    size_t participant_count;
+    int64_t start_ms;
+    int64_t end_ms;
+    bool attachments;
+    bool reactions;
+    int64_t since_rowid;
+    int64_t poll_ms;
     String to;
+    String chat_identifier;
+    String chat_guid;
     String text;
     String file;
+    Service service;
 } Options;
 
-static const char CLI_USAGE[] = "usage: imcg\n"
-                                "       imcg chats [--limit <n>] [--json]\n"
-                                "       imcg history <chat-id> [--limit <n>] [--json]\n"
-                                "       imcg watch [--chat-id <id>] [--json]\n"
-                                "       imcg send <to> [<text>] [--file <path>]\n";
+static const char CLI_USAGE[] =
+    "usage: imcg\n"
+    "       imcg chats [--limit <n>] [--unread-only] [--json] [--db <path>] [--no-contacts]\n"
+    "       imcg history (<chat-id> | --chat-id <id>) [--limit <n>] [--participants <handle>...]\n"
+    "                    [--start <iso>] [--end <iso>] [--attachments] [--json] [--db <path>] [--no-contacts]\n"
+    "       imcg watch [--chat-id <id>] [--since-rowid <id>] [--participants <handle>...] [--start <iso>]\n"
+    "                  [--end <iso>] [--attachments] [--reactions] [--debounce <duration>] [--json] [--db <path>]\n"
+    "                  [--no-contacts]\n"
+    "       imcg send (<to> [<text>] | --to <to> | --chat-id <id> | --chat-identifier <id> | --chat-guid <guid>)\n"
+    "                 [--text <text>] [--file <path>] [--service imessage|sms|auto] [--json] [--db <path>]\n";
 
 // cli_parse reads argv into options; a malformed command line is
-// ERR_INVALID_ARGUMENT. send takes a text, a file or both; its text is taken
-// verbatim, so one starting with "-" is sent as written, except "--file".
+// ERR_INVALID_ARGUMENT. send takes one target and a text, a file or both. Its
+// positional text is taken verbatim, so one starting with "-" is sent as
+// written, unless it is one of send's flags.
 [[nodiscard]] Error cli_parse(int argc, char **argv, Options *options, Err *err);
+
+// cli_parse_time reads an RFC 3339 time, such as 2026-11-21T10:00:00Z or
+// 2026-11-21T11:00:00.250+01:00, as Unix milliseconds.
+bool cli_parse_time(String text, int64_t *unix_ms);
+
+// cli_parse_duration reads a duration such as 250ms, 2s500ms, 1m or 1h; a bare
+// number is seconds.
+bool cli_parse_duration(String text, int64_t *ms);
 
 // cli_format_chat and cli_format_message give one output line, ending in a
 // newline: tab-separated with local times, or with json a JSON object with UTC

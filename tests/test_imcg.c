@@ -373,7 +373,7 @@ static void command_lines_are_parsed(Checks *checks)
           "history takes its flags around the chat id");
     check(checks, parse("watch", &o) == ERR_OK && o.command == COMMAND_WATCH && o.chat_id == 0, "watch follows every chat");
     check(checks, parse("watch --chat-id 7 --json", &o) == ERR_OK && o.chat_id == 7 && o.json, "watch takes --chat-id");
-    check(checks, parse("send +4700000001 --json", &o) == ERR_OK && str_equal(o.text, S("--json")) && o.file.len == 0,
+    check(checks, parse("send +4700000001 --hello", &o) == ERR_OK && str_equal(o.text, S("--hello")) && o.file.len == 0,
           "send takes its text verbatim, even when it looks like a flag");
     check(checks,
           parse("send +4700000001 --file a.jpg", &o) == ERR_OK && o.text.len == 0 && str_equal(o.file, S("a.jpg")),
@@ -395,6 +395,51 @@ static void command_lines_are_parsed(Checks *checks)
     check(checks, parse_rejects("send +4700000001"), "send needs a text");
     check(checks, parse_rejects("send +4700000001 --file"), "--file needs a path");
     check(checks, parse_rejects("send +4700000001 Hei extra"), "send takes one text");
+}
+
+static void imsg_command_lines_are_parsed(Checks *checks)
+{
+    Options o;
+    check(checks,
+          parse("chats --unread-only --no-contacts --db out/x.db", &o) == ERR_OK && o.unread_only && o.no_contacts &&
+              str_equal(o.db, S("out/x.db")),
+          "chats takes --unread-only, --no-contacts and --db");
+    check(checks,
+          parse("history --chat-id 42 --participants +4700000001 a@b.c --attachments", &o) == ERR_OK && o.chat_id == 42 &&
+              o.participant_count == 2 && strcmp(o.participants[1], "a@b.c") == 0 && o.attachments,
+          "history takes --chat-id, --participants up to the next flag and --attachments");
+    check(checks,
+          parse("history --chat-id 1 --start 2026-11-21T10:00:00Z --end 2026-11-21T11:00:00.250+01:00", &o) == ERR_OK &&
+              o.start_ms == 1795255200000 && o.end_ms == 1795255200250,
+          "history takes --start and --end as ISO 8601 times with any offset");
+    check(checks,
+          parse("watch --since-rowid 9000 --reactions --debounce 2s500ms", &o) == ERR_OK && o.since_rowid == 9000 &&
+              o.reactions && o.poll_ms == 2500,
+          "watch takes --since-rowid, --reactions and --debounce");
+    check(checks, parse("watch", &o) == ERR_OK && o.poll_ms == WATCH_POLL_MS, "watch polls every 250ms by default");
+    check(checks, parse("watch --debounce 1.5", &o) == ERR_OK && o.poll_ms == 1500, "a bare duration is seconds");
+    check(checks,
+          parse("send --to +4700000001 --text Hei --service sms --json", &o) == ERR_OK &&
+              str_equal(o.to, S("+4700000001")) && str_equal(o.text, S("Hei")) && o.service == SERVICE_SMS && o.json,
+          "send takes --to, --text, --service and --json");
+    check(checks,
+          parse("send --chat-id 42 --file a.jpg", &o) == ERR_OK && o.chat_id == 42 && str_equal(o.file, S("a.jpg")),
+          "send takes --chat-id");
+    check(checks, parse("send --chat-guid iMessage;+;chat1 --text x", &o) == ERR_OK && str_equal(o.chat_guid, S("iMessage;+;chat1")),
+          "send takes --chat-guid");
+    check(checks, parse("send --chat-identifier chat1 --text x", &o) == ERR_OK && str_equal(o.chat_identifier, S("chat1")),
+          "send takes --chat-identifier");
+
+    check(checks, parse_rejects("send --to a --chat-id 1 --text x"), "send takes one target");
+    check(checks, parse_rejects("send --text x"), "send needs a target");
+    check(checks, parse_rejects("send --to a --text x --service fax"), "an unknown service is rejected");
+    check(checks, parse_rejects("history --chat-id 1 --start yesterday"), "a time that is not ISO 8601 is rejected");
+    check(checks, parse_rejects("history --chat-id 1 --start 2026-13-01T00:00:00Z"), "a month past 12 is rejected");
+    check(checks, parse_rejects("watch --debounce -1s"), "a negative duration is rejected");
+    check(checks, parse_rejects("watch --debounce 5x"), "an unknown unit is rejected");
+    check(checks, parse_rejects("watch --participants"), "--participants needs a handle");
+    check(checks, parse_rejects("chats --reactions"), "chats does not take --reactions");
+    check(checks, parse_rejects("history --since-rowid 3 --chat-id 1"), "history does not take --since-rowid");
 }
 
 // write_address_book creates an address book like the Contacts app's, holding
@@ -684,6 +729,7 @@ int main(void)
     sending_passes_text_as_data(&checks, arena);
     watch_follows_one_chat(&checks, arena);
     command_lines_are_parsed(&checks);
+    imsg_command_lines_are_parsed(&checks);
     contact_names_are_found(&checks, arena);
     contact_names_are_weighed(&checks, arena);
     tui_keys_are_handled(&checks, arena);

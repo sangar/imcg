@@ -1,112 +1,372 @@
 #include "cli.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "mc/encoding/json.h"
+#include "watch_cmd.h"
 
-enum { CHATS_DEFAULT_LIMIT = 20, HISTORY_DEFAULT_LIMIT = 50, DATE_LEN = 32 };
+enum { CHATS_DEFAULT_LIMIT = 20, HISTORY_DEFAULT_LIMIT = 50, DATE_LEN = 40 };
+
+// Flag is one flag a command can take.
+typedef enum Flag : uint32_t {
+    FLAG_JSON = 1u << 0,
+    FLAG_DB = 1u << 1,
+    FLAG_NO_CONTACTS = 1u << 2,
+    FLAG_LIMIT = 1u << 3,
+    FLAG_UNREAD_ONLY = 1u << 4,
+    FLAG_CHAT_ID = 1u << 5,
+    FLAG_PARTICIPANTS = 1u << 6,
+    FLAG_START = 1u << 7,
+    FLAG_END = 1u << 8,
+    FLAG_ATTACHMENTS = 1u << 9,
+    FLAG_REACTIONS = 1u << 10,
+    FLAG_SINCE_ROWID = 1u << 11,
+    FLAG_DEBOUNCE = 1u << 12,
+    FLAG_TO = 1u << 13,
+    FLAG_CHAT_IDENTIFIER = 1u << 14,
+    FLAG_CHAT_GUID = 1u << 15,
+    FLAG_TEXT = 1u << 16,
+    FLAG_FILE = 1u << 17,
+    FLAG_SERVICE = 1u << 18,
+} Flag;
+
+static const struct {
+    const char *name;
+    Flag flag;
+} FLAGS[] = {
+    { "--json", FLAG_JSON },
+    { "--db", FLAG_DB },
+    { "--no-contacts", FLAG_NO_CONTACTS },
+    { "--limit", FLAG_LIMIT },
+    { "--unread-only", FLAG_UNREAD_ONLY },
+    { "--chat-id", FLAG_CHAT_ID },
+    { "--participants", FLAG_PARTICIPANTS },
+    { "--start", FLAG_START },
+    { "--end", FLAG_END },
+    { "--attachments", FLAG_ATTACHMENTS },
+    { "--reactions", FLAG_REACTIONS },
+    { "--since-rowid", FLAG_SINCE_ROWID },
+    { "--debounce", FLAG_DEBOUNCE },
+    { "--to", FLAG_TO },
+    { "--chat-identifier", FLAG_CHAT_IDENTIFIER },
+    { "--chat-guid", FLAG_CHAT_GUID },
+    { "--text", FLAG_TEXT },
+    { "--file", FLAG_FILE },
+    { "--service", FLAG_SERVICE },
+};
+
+static const uint32_t READ_FLAGS = FLAG_JSON | FLAG_DB | FLAG_NO_CONTACTS;
+static const uint32_t MESSAGE_FLAGS = FLAG_CHAT_ID | FLAG_PARTICIPANTS | FLAG_START | FLAG_END | FLAG_ATTACHMENTS;
+
+static const struct {
+    const char *name;
+    Command command;
+    size_t limit;
+    uint32_t flags;
+} COMMANDS[] = {
+    { "chats", COMMAND_CHATS, CHATS_DEFAULT_LIMIT, READ_FLAGS | FLAG_LIMIT | FLAG_UNREAD_ONLY },
+    { "history", COMMAND_HISTORY, HISTORY_DEFAULT_LIMIT, READ_FLAGS | MESSAGE_FLAGS | FLAG_LIMIT },
+    { "watch", COMMAND_WATCH, 0, READ_FLAGS | MESSAGE_FLAGS | FLAG_REACTIONS | FLAG_SINCE_ROWID | FLAG_DEBOUNCE },
+    { "send", COMMAND_SEND, 0,
+      FLAG_JSON | FLAG_DB | FLAG_TO | FLAG_CHAT_ID | FLAG_CHAT_IDENTIFIER | FLAG_CHAT_GUID | FLAG_TEXT | FLAG_FILE |
+          FLAG_SERVICE },
+};
+
+static Flag flag_named(const char *name, uint32_t allowed)
+{
+    for (size_t i = 0; i < sizeof FLAGS / sizeof *FLAGS; i++) {
+        if (strcmp(name, FLAGS[i].name) == 0 && (FLAGS[i].flag & allowed) != 0) {
+            return FLAGS[i].flag;
+        }
+    }
+    return 0;
+}
 
 static bool parse_positive(const char *arg, int64_t *value)
 {
     return str_parse_i64(S(arg), value) && *value > 0;
 }
 
-[[nodiscard]] static Error parse_number_flag(int argc, char **argv, int *i, int64_t *value, Err *err)
+static bool parse_digits(const char *text, int count, int *value)
 {
-    const char *flag = argv[*i];
-    if (*i + 1 >= argc) {
-        return err_set(err, ERR_INVALID_ARGUMENT, "%s needs a number", flag);
+    *value = 0;
+    for (int i = 0; i < count; i++) {
+        if (text[i] < '0' || text[i] > '9') {
+            return false;
+        }
+        *value = *value * 10 + (text[i] - '0');
     }
-    *i += 1;
-    if (!parse_positive(argv[*i], value)) {
-        return err_set(err, ERR_INVALID_ARGUMENT, "%s must be a positive number, not '%s'", flag, argv[*i]);
+    return true;
+}
+
+bool cli_parse_time(String text, int64_t *unix_ms)
+{
+    char buffer[DATE_LEN];
+    if (text.len < sizeof "2006-01-02T15:04:05Z" - 1 || text.len >= sizeof buffer) {
+        return false;
+    }
+    memcpy(buffer, text.data, text.len);
+    buffer[text.len] = '\0';
+    const char *p = buffer;
+    struct tm parts = { 0 };
+    int year, month, day, hour, minute, second;
+    if (!parse_digits(p, 4, &year) || p[4] != '-' || !parse_digits(p + 5, 2, &month) || p[7] != '-' ||
+        !parse_digits(p + 8, 2, &day) || (p[10] != 'T' && p[10] != 't') || !parse_digits(p + 11, 2, &hour) ||
+        p[13] != ':' || !parse_digits(p + 14, 2, &minute) || p[16] != ':' || !parse_digits(p + 17, 2, &second) ||
+        month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) {
+        return false;
+    }
+    p += 19;
+    int64_t ms = 0;
+    if (*p == '.') {
+        p++;
+        int digits = 0;
+        for (; *p >= '0' && *p <= '9'; p++, digits++) {
+            if (digits < 3) {
+                ms = ms * 10 + (*p - '0');
+            }
+        }
+        if (digits == 0) {
+            return false;
+        }
+        for (; digits < 3; digits++) {
+            ms *= 10;
+        }
+    }
+    int offset_minutes = 0;
+    if ((*p == 'Z' || *p == 'z') && p[1] == '\0') {
+        offset_minutes = 0;
+    } else if ((*p == '+' || *p == '-') && strlen(p) == 6 && p[3] == ':') {
+        int offset_hours, offset_mins;
+        if (!parse_digits(p + 1, 2, &offset_hours) || !parse_digits(p + 4, 2, &offset_mins)) {
+            return false;
+        }
+        offset_minutes = (offset_hours * 60 + offset_mins) * (*p == '-' ? -1 : 1);
+    } else {
+        return false;
+    }
+    parts.tm_year = year - 1900;
+    parts.tm_mon = month - 1;
+    parts.tm_mday = day;
+    parts.tm_hour = hour;
+    parts.tm_min = minute;
+    parts.tm_sec = second;
+    int64_t seconds = (int64_t)timegm(&parts) - (int64_t)offset_minutes * 60;
+    *unix_ms = seconds * 1000 + ms;
+    return true;
+}
+
+bool cli_parse_duration(String text, int64_t *ms)
+{
+    static const struct {
+        const char *unit;
+        double ms;
+    } UNITS[] = { { "ms", 1 }, { "s", 1000 }, { "m", 60000 }, { "h", 3600000 } };
+    static const double MAX_MS = 86400000.0 * 365;
+    char buffer[64];
+    if (text.len == 0 || text.len >= sizeof buffer) {
+        return false;
+    }
+    memcpy(buffer, text.data, text.len);
+    buffer[text.len] = '\0';
+    char *end;
+    double total = strtod(buffer, &end) * 1000;
+    if (*end != '\0') {
+        total = 0;
+        for (const char *p = buffer; *p != '\0';) {
+            if (*p < '0' || *p > '9') {
+                return false;
+            }
+            double amount = strtod(p, &end);
+            size_t unit = 0;
+            while (unit < sizeof UNITS / sizeof *UNITS && strncmp(end, UNITS[unit].unit, strlen(UNITS[unit].unit)) != 0) {
+                unit++;
+            }
+            if (unit == sizeof UNITS / sizeof *UNITS) {
+                return false;
+            }
+            total += amount * UNITS[unit].ms;
+            p = end + strlen(UNITS[unit].unit);
+        }
+    }
+    if (buffer[0] < '0' || buffer[0] > '9' || !(total <= MAX_MS)) {
+        return false;
+    }
+    *ms = (int64_t)total;
+    return true;
+}
+
+// parse_value checks the value of flag, the argument after it.
+[[nodiscard]] static Error parse_value(Flag flag, const char *name, const char *value, Options *options, Err *err)
+{
+    int64_t number = 0;
+    switch (flag) {
+    case FLAG_LIMIT:
+    case FLAG_CHAT_ID:
+    case FLAG_SINCE_ROWID:
+        if (!parse_positive(value, &number)) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "%s must be a positive number, not '%s'", name, value);
+        }
+        if (flag == FLAG_LIMIT) {
+            options->limit = (size_t)number;
+        } else if (flag == FLAG_CHAT_ID) {
+            options->chat_id = number;
+        } else {
+            options->since_rowid = number;
+        }
+        return ERR_OK;
+    case FLAG_START:
+    case FLAG_END:
+        if (!cli_parse_time(S(value), flag == FLAG_START ? &options->start_ms : &options->end_ms)) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "%s must be an ISO 8601 time such as 2026-11-21T10:00:00Z, not '%s'",
+                           name, value);
+        }
+        return ERR_OK;
+    case FLAG_DEBOUNCE:
+        if (!cli_parse_duration(S(value), &options->poll_ms)) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "%s must be a duration such as 250ms, not '%s'", name, value);
+        }
+        return ERR_OK;
+    case FLAG_SERVICE:
+        if (strcmp(value, "auto") == 0 || strcmp(value, "imessage") == 0 || strcmp(value, "sms") == 0) {
+            options->service = value[0] == 'a' ? SERVICE_AUTO : value[0] == 'i' ? SERVICE_IMESSAGE : SERVICE_SMS;
+            return ERR_OK;
+        }
+        return err_set(err, ERR_INVALID_ARGUMENT, "%s must be imessage, sms or auto, not '%s'", name, value);
+    case FLAG_DB:
+        options->db = S(value);
+        return ERR_OK;
+    case FLAG_TO:
+        options->to = S(value);
+        return ERR_OK;
+    case FLAG_CHAT_IDENTIFIER:
+        options->chat_identifier = S(value);
+        return ERR_OK;
+    case FLAG_CHAT_GUID:
+        options->chat_guid = S(value);
+        return ERR_OK;
+    case FLAG_TEXT:
+        options->text = S(value);
+        return ERR_OK;
+    case FLAG_FILE:
+        options->file = S(value);
+        return ERR_OK;
+    default:
+        return ERR_OK;
+    }
+}
+
+static bool flag_takes_value(Flag flag)
+{
+    return (flag & (FLAG_JSON | FLAG_NO_CONTACTS | FLAG_UNREAD_ONLY | FLAG_ATTACHMENTS | FLAG_REACTIONS |
+                    FLAG_PARTICIPANTS)) == 0;
+}
+
+static void set_switch(Flag flag, Options *options)
+{
+    options->json |= flag == FLAG_JSON;
+    options->no_contacts |= flag == FLAG_NO_CONTACTS;
+    options->unread_only |= flag == FLAG_UNREAD_ONLY;
+    options->attachments |= flag == FLAG_ATTACHMENTS;
+    options->reactions |= flag == FLAG_REACTIONS;
+}
+
+// send_positionals takes imcg's own "send <to> [<text>]" and gives the index
+// of the first argument left.
+static int send_positionals(int argc, char **argv, uint32_t allowed, Options *options)
+{
+    int i = 2;
+    if (i < argc && flag_named(argv[i], allowed) == 0) {
+        options->to = S(argv[i++]);
+        if (i < argc && flag_named(argv[i], allowed) == 0) {
+            options->text = S(argv[i++]);
+        }
+    }
+    return i;
+}
+
+// parse_chat_id takes imcg's own "history <chat-id>", anywhere among the flags.
+[[nodiscard]] static Error parse_chat_id(const char *arg, bool *taken, Options *options, Err *err)
+{
+    if (*taken || arg[0] == '-') {
+        return err_set(err, ERR_INVALID_ARGUMENT, "unexpected '%s'", arg);
+    }
+    *taken = true;
+    if (!parse_positive(arg, &options->chat_id)) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "chat id must be a number from `imcg chats`, not '%s'", arg);
     }
     return ERR_OK;
 }
 
-[[nodiscard]] static Error parse_command(const char *name, Options *options, Err *err)
+[[nodiscard]] static Error check_send(const Options *options, Err *err)
 {
-    static const struct {
-        const char *name;
-        Command command;
-        size_t limit;
-    } COMMANDS[] = {
-        { "chats", COMMAND_CHATS, CHATS_DEFAULT_LIMIT },
-        { "history", COMMAND_HISTORY, HISTORY_DEFAULT_LIMIT },
-        { "watch", COMMAND_WATCH, 0 },
-        { "send", COMMAND_SEND, 0 },
-    };
-    for (size_t i = 0; i < sizeof COMMANDS / sizeof *COMMANDS; i++) {
-        if (strcmp(name, COMMANDS[i].name) == 0) {
-            *options = (Options){ .command = COMMANDS[i].command, .limit = COMMANDS[i].limit };
-            return ERR_OK;
-        }
+    int targets = (options->to.len > 0) + (options->chat_id != 0) + (options->chat_identifier.len > 0) +
+                  (options->chat_guid.len > 0);
+    if (targets != 1) {
+        return err_set(err, ERR_INVALID_ARGUMENT,
+                       "send needs one of a recipient, --to, --chat-id, --chat-identifier or --chat-guid");
     }
-    return err_set(err, ERR_INVALID_ARGUMENT, "unknown command '%s'", name);
-}
-
-// parse_send reads "send <to> [<text>] [--file <path>]".
-[[nodiscard]] static Error parse_send(int argc, char **argv, Options *options, Err *err)
-{
-    int i = 3;
-    if (i < argc && strcmp(argv[i], "--file") != 0) {
-        options->text = S(argv[i++]);
+    if (options->text.len == 0 && options->file.len == 0) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "send needs a text, --file <path> or both");
     }
-    if (i + 1 < argc && strcmp(argv[i], "--file") == 0) {
-        options->file = S(argv[i + 1]);
-        i += 2;
-    }
-    if (argc < 3 || i != argc || (options->text.len == 0 && options->file.len == 0)) {
-        return err_set(err, ERR_INVALID_ARGUMENT, "send needs a recipient and a text, --file <path> or both");
-    }
-    options->to = S(argv[2]);
     return ERR_OK;
 }
 
 Error cli_parse(int argc, char **argv, Options *options, Err *err)
 {
+    *options = (Options){ .command = COMMAND_TUI, .poll_ms = WATCH_POLL_MS };
     if (argc < 2) {
-        *options = (Options){ .command = COMMAND_TUI };
         return ERR_OK;
     }
-    Error error = parse_command(argv[1], options, err);
+    size_t found = sizeof COMMANDS / sizeof *COMMANDS;
+    for (size_t i = 0; i < sizeof COMMANDS / sizeof *COMMANDS; i++) {
+        if (strcmp(argv[1], COMMANDS[i].name) == 0) {
+            found = i;
+        }
+    }
+    if (found == sizeof COMMANDS / sizeof *COMMANDS) {
+        return err_set(err, ERR_INVALID_ARGUMENT, "unknown command '%s'", argv[1]);
+    }
+    options->command = COMMANDS[found].command;
+    options->limit = COMMANDS[found].limit;
+    uint32_t allowed = COMMANDS[found].flags;
+    bool chat_id_taken = false;
+    Error error = ERR_OK;
+    for (int i = options->command == COMMAND_SEND ? send_positionals(argc, argv, allowed, options) : 2;
+         error == ERR_OK && i < argc; i++) {
+        Flag flag = flag_named(argv[i], allowed);
+        if (flag == 0 && options->command == COMMAND_HISTORY) {
+            error = parse_chat_id(argv[i], &chat_id_taken, options, err);
+        } else if (flag == 0) {
+            return err_set(err, ERR_INVALID_ARGUMENT, "unexpected '%s'", argv[i]);
+        } else if (flag == FLAG_PARTICIPANTS) {
+            options->participants = &argv[i + 1];
+            while (i + 1 < argc && argv[i + 1][0] != '-') {
+                options->participant_count++;
+                i++;
+            }
+            if (options->participant_count == 0) {
+                return err_set(err, ERR_INVALID_ARGUMENT, "--participants needs a handle");
+            }
+        } else if (flag_takes_value(flag)) {
+            if (i + 1 >= argc) {
+                return err_set(err, ERR_INVALID_ARGUMENT, "%s needs a value", argv[i]);
+            }
+            error = parse_value(flag, argv[i], argv[i + 1], options, err);
+            i++;
+        } else {
+            set_switch(flag, options);
+        }
+    }
     if (error != ERR_OK) {
         return error;
     }
-    if (options->command == COMMAND_SEND) {
-        return parse_send(argc, argv, options, err);
-    }
-    bool takes_limit = options->command != COMMAND_WATCH;
-    bool takes_chat_flag = options->command == COMMAND_WATCH;
-    size_t positionals = 0;
-    for (int i = 2; i < argc; i++) {
-        const char *arg = argv[i];
-        int64_t value = 0;
-        if (strcmp(arg, "--json") == 0) {
-            options->json = true;
-        } else if (takes_limit && strcmp(arg, "--limit") == 0) {
-            error = parse_number_flag(argc, argv, &i, &value, err);
-            options->limit = (size_t)value;
-        } else if (takes_chat_flag && strcmp(arg, "--chat-id") == 0) {
-            error = parse_number_flag(argc, argv, &i, &value, err);
-            options->chat_id = value;
-        } else if (options->command == COMMAND_HISTORY && arg[0] != '-' && positionals == 0) {
-            positionals++;
-            if (!parse_positive(arg, &options->chat_id)) {
-                return err_set(err, ERR_INVALID_ARGUMENT, "chat id must be a number from `imcg chats`, not '%s'", arg);
-            }
-        } else {
-            return err_set(err, ERR_INVALID_ARGUMENT, "unexpected '%s'", arg);
-        }
-        if (error != ERR_OK) {
-            return error;
-        }
-    }
-    if (options->command == COMMAND_HISTORY && positionals == 0) {
+    if (options->command == COMMAND_HISTORY && options->chat_id == 0) {
         return err_set(err, ERR_INVALID_ARGUMENT, "history needs a chat id from `imcg chats`");
     }
-    return ERR_OK;
+    return options->command == COMMAND_SEND ? check_send(options, err) : ERR_OK;
 }
 
 static void append_date(StringBuilder *builder, int64_t unix_ms, bool utc)
