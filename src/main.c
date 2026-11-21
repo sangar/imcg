@@ -80,7 +80,7 @@ static int print_history(ChatDb *db, Arena *arena, const Contacts *contacts, con
     }
     for (size_t i = 0; i < count; i++) {
         contacts_name_people(contacts, arena, &messages[i]);
-        print(cli_format_message(arena, &messages[i], options->json, false));
+        print(cli_format_message(arena, &messages[i], &chat, options->json, options->attachments));
     }
     return 0;
 }
@@ -108,9 +108,10 @@ static int print_new_messages(ChatDb *db, Arena *arena, const Contacts *contacts
         }
         for (size_t i = 0; i < count; i++) {
             const Chat *merged = contacts_chat_with_id(chats, chat_count, messages[i].chat_id);
-            messages[i].chat_id = merged != nullptr ? merged->id : messages[i].chat_id;
+            Chat alone = { .id = messages[i].chat_id };
             contacts_name_people(contacts, arena, &messages[i]);
-            print(cli_format_message(arena, &messages[i], options->json, options->chat_id == 0));
+            print(cli_format_message(arena, &messages[i], merged != nullptr ? merged : &alone, options->json,
+                                     options->attachments));
         }
         fflush(stdout);
         arena_release(mark);

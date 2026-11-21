@@ -662,58 +662,110 @@ static void tui_marks_unread_chats(Checks *checks, Arena *arena)
 
 static void output_is_formatted(Checks *checks, Arena *arena)
 {
-    Chat chat = { .id = 2, .name = S("Hik\"ing"), .last_message_ms = 1700000000000 };
+    String participants[] = { S("+4700000001"), S("friend@example.com") };
+    Chat hiking = { .id = 2, .name = S("Hik\"ing"), .named = true, .identifier = S("chat42"),
+                    .guid = S("iMessage;+;chat42"), .service = S("iMessage"),
+                    .participants = { participants, 2, 2 }, .last_message_ms = 1700000000123, .unread_count = 1 };
     check(checks,
-          str_equal(cli_format_chat(arena, &chat, true),
-                    S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"last_message_at\":\"2023-11-14T22:13:20Z\",\"unread\":0}\n")),
-          "a chat is one JSON object per line, with a UTC time");
-
-    Message mine = { .id = 9, .chat_id = 2, .sent_ms = 1700000000000, .from_me = true, .text = S("a\nb 👍") };
+          str_equal(cli_format_chat(arena, &hiking, false),
+                    S("[2] Hik\"ing (chat42) last=2023-11-14T22:13:20.123Z\n")),
+          "a chat as text is imsg's line");
     check(checks,
-          str_equal(cli_format_message(arena, &mine, true, false),
-                    S("{\"id\":9,\"chat_id\":2,\"sent_at\":\"2023-11-14T22:13:20Z\",\"from_me\":true,\"sender\":null,"
-                      "\"sender_name\":null,\"text\":\"a\\nb 👍\",\"attachments\":[],\"edited\":false,\"unsent\":false,"
-                      "\"reactions\":[],\"reaction\":null,\"removed\":false,\"read\":false,\"event\":null,\"member\":null,"
-                      "\"member_name\":null,\"group_title\":null}\n")),
-          "a sent message has a null sender and escaped text");
+          str_equal(cli_format_chat(arena, &hiking, true),
+                    S("{\"id\":2,\"name\":\"Hik\\\"ing\",\"identifier\":\"chat42\",\"service\":\"iMessage\","
+                      "\"last_message_at\":\"2023-11-14T22:13:20.123Z\",\"guid\":\"iMessage;+;chat42\","
+                      "\"display_name\":\"Hik\\\"ing\",\"is_group\":true,"
+                      "\"participants\":[\"+4700000001\",\"friend@example.com\"],\"unread_count\":1}\n")),
+          "a chat as JSON has imsg's fields, leaving out strings it does not have");
+    Chat ola = { .id = 1, .name = S("Ola"), .identifier = S("+4700000001"), .guid = S("iMessage;-;+4700000001"),
+                 .account_id = S("acct-1") };
+    check(checks, str_contains(cli_format_chat(arena, &ola, true), S("\"contact_name\":\"Ola\",\"is_group\":false")) &&
+                      str_contains(cli_format_chat(arena, &ola, true), S("\"account_id\":\"acct-1\"")),
+          "a 1:1 chat as JSON has its contact name and account fields");
 
-    Message received = { .id = 10, .chat_id = 2, .sent_ms = 1700000000000, .sender = S("+4700000001") };
-    Message named = received;
-    named.sender_name = S("Ola");
-    check(checks, str_contains(cli_format_message(arena, &named, true, false),
-                               S("\"sender\":\"+4700000001\",\"sender_name\":\"Ola\",\"text\":\"\"")),
-          "a received message names its sender and their contact name, and no text is an empty string");
+    Message mine = { .id = 9, .chat_id = 2, .guid = S("msg-9"), .sent_ms = 1700000000000, .from_me = true,
+                     .destination_caller_id = S("me@example.com"), .text = S("a\nb 👍"), .read = true };
+    check(checks,
+          str_equal(cli_format_message(arena, &mine, &hiking, true, false),
+                    S("{\"id\":9,\"chat_id\":2,\"chat_identifier\":\"chat42\",\"chat_guid\":\"iMessage;+;chat42\","
+                      "\"chat_name\":\"Hik\\\"ing\",\"participants\":[\"+4700000001\",\"friend@example.com\"],"
+                      "\"is_group\":true,\"guid\":\"msg-9\",\"destination_caller_id\":\"me@example.com\","
+                      "\"sender\":\"me@example.com\",\"is_from_me\":true,\"text\":\"a\\nb 👍\","
+                      "\"created_at\":\"2023-11-14T22:13:20.000Z\",\"attachments\":[],\"reactions\":[]}\n")),
+          "a sent message as JSON is from your handle and has no read fields");
+    check(checks,
+          str_equal(cli_format_message(arena, &mine, &hiking, false, false),
+                    S("2023-11-14T22:13:20.000Z [sent] me@example.com: a\nb 👍\n")),
+          "a sent message as text is imsg's line");
 
-    String line = cli_format_message(arena, &received, false, true);
-    check(checks, str_starts_with(line, S("2\t")) && str_ends_with(line, S("\t+4700000001\t(no text)\n")),
-          "a watched message as text starts with its chat id");
-    check(checks, str_ends_with(cli_format_message(arena, &named, false, false), S("\tOla\t(no text)\n")),
-          "a message as text shows the contact name instead of the handle");
+    Reaction love = { .id = 12, .emoji = S("❤️"), .type = S("love"), .sender = S("+4700000001"),
+                      .sender_name = S("Ola"), .sent_ms = 1700000001000 };
+    Attachment photo = { .path = S("/a/photo.heic"), .filename = S("~/a/photo.heic"), .transfer_name = S("photo.heic"),
+                         .uti = S("public.heic"), .mime_type = S("image/heic"), .total_bytes = 2048, .missing = true };
+    Message received = { .id = 10, .chat_id = 2, .guid = S("msg-10"), .sent_ms = 1700000000000,
+                         .sender = S("+4700000001"), .sender_name = S("Ola"), .text = S("Look"),
+                         .attachments = &photo, .attachment_count = 1, .reactions = &love, .reaction_count = 1,
+                         .read = true, .read_ms = 1700000002000, .edited_ms = 1700000003000,
+                         .thread_originator_guid = S("msg-1") };
+    String json = cli_format_message(arena, &received, &hiking, true, false);
+    check(checks,
+          str_contains(json, S("\"guid\":\"msg-10\",\"reply_to_guid\":\"msg-1\",\"thread_originator_guid\":\"msg-1\","
+                               "\"sender\":\"+4700000001\",\"sender_name\":\"Ola\",\"is_from_me\":false,\"text\":\"Look\"")),
+          "a received message as JSON names its sender and the thread it replies to");
+    check(checks,
+          str_contains(json, S("\"attachments\":[{\"filename\":\"~/a/photo.heic\",\"transfer_name\":\"photo.heic\","
+                               "\"uti\":\"public.heic\",\"mime_type\":\"image/heic\",\"total_bytes\":2048,"
+                               "\"is_sticker\":false,\"original_path\":\"/a/photo.heic\",\"missing\":true}]")),
+          "a message as JSON has its attachments' metadata");
+    check(checks,
+          str_contains(json, S("\"reactions\":[{\"id\":12,\"type\":\"love\",\"emoji\":\"❤️\",\"sender\":\"+4700000001\","
+                               "\"sender_name\":\"Ola\",\"is_from_me\":false,\"created_at\":\"2023-11-14T22:13:21.000Z\"}]")),
+          "a message as JSON has its tapbacks");
+    check(checks,
+          str_ends_with(json, S("\"is_read\":true,\"date_read\":\"2023-11-14T22:13:22.000Z\","
+                                "\"edited_at\":\"2023-11-14T22:13:23.000Z\"}\n")),
+          "a received message as JSON has when it was read and edited");
+    check(checks,
+          str_equal(cli_format_message(arena, &received, &hiking, false, false),
+                    S("2023-11-14T22:13:20.000Z [recv] Ola: [edited] Look\n  (1 attachment)\n")),
+          "a received message as text shows the contact name, the edit and how many attachments");
+    check(checks,
+          str_ends_with(cli_format_message(arena, &received, &hiking, false, true),
+                        S("\n  attachment: name=photo.heic mime=image/heic missing=true path=/a/photo.heic\n")),
+          "with --attachments, each attachment's metadata is a line");
 
-    Attachment photo = { .path = S("/a/photo.heic") };
-    Message with_photo = { .id = 11, .chat_id = 2, .text = S("Look"), .attachments = &photo, .attachment_count = 1 };
-    check(checks, str_ends_with(cli_format_message(arena, &with_photo, false, false), S("\tLook /a/photo.heic\n")),
-          "a message as text ends with its attachment paths");
-    check(checks, str_contains(cli_format_message(arena, &with_photo, true, false),
-                               S("\"attachments\":[\"/a/photo.heic\"]")),
-          "a message as JSON lists its attachment paths");
-
-    Reaction love = { .emoji = S("❤️"), .sender = S("+4700000001"), .sender_name = S("Ola") };
-    Message edited = { .text = S("Fixed"), .edited_ms = 1, .reactions = &love, .reaction_count = 1 };
-    check(checks, str_ends_with(cli_format_message(arena, &edited, false, false), S("\tFixed (edited) [❤️ Ola]\n")),
-          "an edited message as text is marked, with its tapbacks after it");
-    Message unsent = { .unsent_ms = 1 };
-    check(checks, str_ends_with(cli_format_message(arena, &unsent, false, false), S("\t(unsent)\n")),
+    Message unsent = { .id = 11, .text = S("gone"), .unsent_ms = 1, .sender = S("+4700000001"),
+                       .attachments = &photo, .attachment_count = 1 };
+    check(checks, str_ends_with(cli_format_message(arena, &unsent, &ola, false, false), S("[recv] +4700000001: [unsent]\n")),
           "an unsent message as text says so");
-    Message sharing = { .from_me = true, .event = EVENT_LOCATION_STARTED };
-    check(checks, str_ends_with(cli_format_message(arena, &sharing, false, false), S("\tstarted sharing location\n")),
-          "starting to share location as text says so");
+    check(checks, str_contains(cli_format_message(arena, &unsent, &ola, true, false), S("\"text\":\"\",")) &&
+                      str_contains(cli_format_message(arena, &unsent, &ola, true, false), S("\"attachments\":[],")),
+          "an unsent message as JSON has no text or attachments");
+
     Message added = { .from_me = true, .event = EVENT_MEMBER_ADDED, .member = S("+4700000001"), .member_name = S("Ola") };
-    check(checks, str_ends_with(cli_format_message(arena, &added, false, false), S("\tadded Ola to the group\n")),
-          "adding someone as text names them");
-    Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .text = S("New") };
-    check(checks, str_ends_with(cli_format_message(arena, &tapback, false, false), S("\treacted 👍 to “New”\n")),
-          "a tapback as text names the message it reacts to");
+    check(checks, str_ends_with(cli_format_message(arena, &added, &hiking, false, false), S(": added Ola to the group\n")),
+          "a system message as text says what happened");
+    check(checks,
+          str_ends_with(cli_format_message(arena, &added, &hiking, true, false),
+                        S("\"event\":\"member_added\",\"member\":\"+4700000001\",\"member_name\":\"Ola\"}\n")),
+          "a system message as JSON has imcg's event fields");
+
+    Message tapback = { .sender = S("+4700000001"), .reaction = S("👍"), .reaction_type = S("like"), .text = S("New"),
+                        .reacted_to_guid = S("msg-5"), .sent_ms = 1700000000000 };
+    check(checks,
+          str_equal(cli_format_message(arena, &tapback, &ola, false, false),
+                    S("2023-11-14T22:13:20.000Z [recv] +4700000001 added 👍 reaction to msg-5\n")),
+          "a tapback as text is imsg's reaction line");
+    check(checks,
+          str_contains(cli_format_message(arena, &tapback, &ola, true, false),
+                       S("\"is_reaction\":true,\"reaction_type\":\"like\",\"is_reaction_add\":true,"
+                         "\"reacted_to_guid\":\"msg-5\"")),
+          "a tapback as JSON has imsg's reaction fields");
+    Message custom = { .reaction = S("🎉"), .reaction_type = S("custom"), .removed = true, .from_me = true };
+    check(checks,
+          str_contains(cli_format_message(arena, &custom, &ola, true, false),
+                       S("\"reaction_type\":\"custom\",\"reaction_emoji\":\"🎉\",\"is_reaction_add\":false")),
+          "a custom tapback taken back as JSON has its emoji");
 }
 
 int main(void)

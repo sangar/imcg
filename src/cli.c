@@ -369,37 +369,117 @@ Error cli_parse(int argc, char **argv, Options *options, Err *err)
     return options->command == COMMAND_SEND ? check_send(options, err) : ERR_OK;
 }
 
-static void append_date(StringBuilder *builder, int64_t unix_ms, bool utc)
+static String event_text(Arena *arena, const Message *message);
+
+// append_time gives unix_ms as imsg does, in UTC with milliseconds.
+static void append_time(StringBuilder *builder, int64_t unix_ms)
 {
     time_t seconds = (time_t)(unix_ms / 1000);
     struct tm parts;
     char date[DATE_LEN];
-    if (utc) {
-        gmtime_r(&seconds, &parts);
-        strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", &parts);
-    } else {
-        localtime_r(&seconds, &parts);
-        strftime(date, sizeof date, "%Y-%m-%d %H:%M", &parts);
+    gmtime_r(&seconds, &parts);
+    strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S", &parts);
+    str_builder_append_format(builder, "%s.%03lldZ", date, (long long)(unix_ms % 1000));
+}
+
+// JsonObject writes one JSON object, leaving out strings that are empty, as
+// imsg does.
+typedef struct JsonObject {
+    StringBuilder *builder;
+    bool started;
+} JsonObject;
+
+static void json_key(JsonObject *object, const char *key)
+{
+    str_builder_append_format(object->builder, "%s\"%s\":", object->started ? "," : "{", key);
+    object->started = true;
+}
+
+static void json_string(JsonObject *object, const char *key, String value)
+{
+    if (value.len > 0) {
+        json_key(object, key);
+        json_append_quoted(object->builder, value);
     }
-    str_builder_append(builder, S(date));
+}
+
+static void json_string_always(JsonObject *object, const char *key, String value)
+{
+    json_key(object, key);
+    json_append_quoted(object->builder, value);
+}
+
+static void json_int(JsonObject *object, const char *key, int64_t value)
+{
+    json_key(object, key);
+    str_builder_append_format(object->builder, "%lld", (long long)value);
+}
+
+static void json_bool(JsonObject *object, const char *key, bool value)
+{
+    json_key(object, key);
+    str_builder_append(object->builder, value ? S("true") : S("false"));
+}
+
+static void json_time(JsonObject *object, const char *key, int64_t unix_ms)
+{
+    if (unix_ms != 0) {
+        json_key(object, key);
+        str_builder_append_char(object->builder, '"');
+        append_time(object->builder, unix_ms);
+        str_builder_append_char(object->builder, '"');
+    }
+}
+
+static void json_strings(JsonObject *object, const char *key, StringList values)
+{
+    json_key(object, key);
+    str_builder_append_char(object->builder, '[');
+    for (size_t i = 0; i < values.count; i++) {
+        str_builder_append(object->builder, i == 0 ? S("") : S(","));
+        json_append_quoted(object->builder, values.items[i]);
+    }
+    str_builder_append_char(object->builder, ']');
+}
+
+static void json_end(JsonObject *object)
+{
+    str_builder_append(object->builder, object->started ? S("}") : S("{}"));
+}
+
+// chat_contact_name is the contact name contacts gave a 1:1 chat, or empty.
+static String chat_contact_name(const Chat *chat)
+{
+    return chat->named || chat_is_group(chat) || str_equal(chat->name, chat->identifier) ? (String){ 0 } : chat->name;
 }
 
 String cli_format_chat(Arena *arena, const Chat *chat, bool json)
 {
-    StringBuilder line = str_builder_create(arena, 128);
-    if (json) {
-        str_builder_append_format(&line, "{\"id\":%lld,\"name\":", (long long)chat->id);
-        json_append_quoted(&line, chat->name);
-        str_builder_append(&line, S(",\"last_message_at\":\""));
-        append_date(&line, chat->last_message_ms, true);
-        str_builder_append_format(&line, "\",\"unread\":%zu}\n", chat->unread_count);
-    } else {
-        str_builder_append_format(&line, "%lld\t", (long long)chat->id);
-        append_date(&line, chat->last_message_ms, false);
-        str_builder_append_char(&line, '\t');
-        str_builder_append(&line, chat->name);
+    StringBuilder line = str_builder_create(arena, 256);
+    if (!json) {
+        str_builder_append_format(&line, "[%lld] %.*s (%.*s) last=", (long long)chat->id, (int)chat->name.len,
+                                  chat->name.data, (int)chat->identifier.len, chat->identifier.data);
+        append_time(&line, chat->last_message_ms);
         str_builder_append_char(&line, '\n');
+        return str_builder_finish(&line);
     }
+    JsonObject object = { .builder = &line };
+    json_int(&object, "id", chat->id);
+    json_string_always(&object, "name", chat->name);
+    json_string_always(&object, "identifier", chat->identifier);
+    json_string_always(&object, "service", chat->service);
+    json_time(&object, "last_message_at", chat->last_message_ms);
+    json_string(&object, "guid", chat->guid);
+    json_string(&object, "display_name", chat->named ? chat->name : (String){ 0 });
+    json_string(&object, "contact_name", chat_contact_name(chat));
+    json_bool(&object, "is_group", chat_is_group(chat));
+    json_strings(&object, "participants", chat->participants);
+    json_string(&object, "account_id", chat->account_id);
+    json_string(&object, "account_login", chat->account_login);
+    json_string(&object, "last_addressed_handle", chat->last_addressed_handle);
+    json_int(&object, "unread_count", (int64_t)chat->unread_count);
+    json_end(&object);
+    str_builder_append_char(&line, '\n');
     return str_builder_finish(&line);
 }
 
@@ -408,82 +488,155 @@ String cli_person(const Reaction *reaction)
     return reaction->from_me ? S("me") : reaction->sender_name.len > 0 ? reaction->sender_name : reaction->sender;
 }
 
-static void json_append_nullable(StringBuilder *builder, String s)
-{
-    if (s.len > 0) {
-        json_append_quoted(builder, s);
-    } else {
-        str_builder_append(builder, S("null"));
-    }
-}
-
-static const char *const EVENT_JSON[] = {
-    [EVENT_NONE] = "null",
-    [EVENT_LOCATION_STARTED] = "\"location_started\"",
-    [EVENT_LOCATION_STOPPED] = "\"location_stopped\"",
-    [EVENT_MEMBER_ADDED] = "\"member_added\"",
-    [EVENT_MEMBER_REMOVED] = "\"member_removed\"",
-    [EVENT_GROUP_RENAMED] = "\"group_renamed\"",
-    [EVENT_GROUP_LEFT] = "\"group_left\"",
-    [EVENT_GROUP_PHOTO_CHANGED] = "\"group_photo_changed\"",
-    [EVENT_GROUP_PHOTO_REMOVED] = "\"group_photo_removed\"",
-    [EVENT_AUDIO_KEPT] = "\"audio_kept\"",
-    [EVENT_FACETIME] = "\"facetime\"",
+static const char *const EVENT_NAME[] = {
+    [EVENT_NONE] = "",
+    [EVENT_LOCATION_STARTED] = "location_started",
+    [EVENT_LOCATION_STOPPED] = "location_stopped",
+    [EVENT_MEMBER_ADDED] = "member_added",
+    [EVENT_MEMBER_REMOVED] = "member_removed",
+    [EVENT_GROUP_RENAMED] = "group_renamed",
+    [EVENT_GROUP_LEFT] = "group_left",
+    [EVENT_GROUP_PHOTO_CHANGED] = "group_photo_changed",
+    [EVENT_GROUP_PHOTO_REMOVED] = "group_photo_removed",
+    [EVENT_AUDIO_KEPT] = "audio_kept",
+    [EVENT_FACETIME] = "facetime",
 };
 
-String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat)
+// message_sender is the handle imsg gives as sender: for one of yours, the
+// handle Messages sent it from.
+static String message_sender(const Message *message)
 {
-    StringBuilder line = str_builder_create(arena, 256);
+    return message->from_me || message->sender.len == 0 ? message->destination_caller_id : message->sender;
+}
+
+static void json_attachment(StringBuilder *line, const Attachment *attachment)
+{
+    JsonObject object = { .builder = line };
+    json_string_always(&object, "filename", attachment->filename);
+    json_string_always(&object, "transfer_name", attachment->transfer_name);
+    json_string_always(&object, "uti", attachment->uti);
+    json_string_always(&object, "mime_type", attachment->mime_type);
+    json_int(&object, "total_bytes", attachment->total_bytes);
+    json_bool(&object, "is_sticker", attachment->is_sticker);
+    json_string_always(&object, "original_path", attachment->path);
+    json_bool(&object, "missing", attachment->missing);
+    json_end(&object);
+}
+
+static void json_reaction(StringBuilder *line, const Reaction *reaction)
+{
+    JsonObject object = { .builder = line };
+    json_int(&object, "id", reaction->id);
+    json_string_always(&object, "type", reaction->type);
+    json_string_always(&object, "emoji", reaction->emoji);
+    json_string_always(&object, "sender", reaction->sender);
+    json_string(&object, "sender_name", reaction->sender_name);
+    json_bool(&object, "is_from_me", reaction->from_me);
+    json_time(&object, "created_at", reaction->sent_ms);
+    json_end(&object);
+}
+
+static String format_message_json(Arena *arena, const Message *message, const Chat *chat)
+{
+    StringBuilder line = str_builder_create(arena, 512);
+    JsonObject object = { .builder = &line };
+    bool unsent = message->unsent_ms != 0;
+    json_int(&object, "id", message->id);
+    json_int(&object, "chat_id", chat->id);
+    json_string(&object, "chat_identifier", chat->identifier);
+    json_string(&object, "chat_guid", chat->guid);
+    json_string(&object, "chat_name", chat->name);
+    json_strings(&object, "participants", chat->participants);
+    json_bool(&object, "is_group", chat_is_group(chat));
+    json_string_always(&object, "guid", message->guid);
+    json_string(&object, "reply_to_guid", message->thread_originator_guid);
+    json_string(&object, "thread_originator_guid", message->thread_originator_guid);
+    json_string(&object, "destination_caller_id", message->destination_caller_id);
+    json_string_always(&object, "sender", message_sender(message));
+    json_string(&object, "sender_name", message->from_me ? (String){ 0 } : message->sender_name);
+    json_bool(&object, "is_from_me", message->from_me);
+    json_string_always(&object, "text", unsent ? (String){ 0 } : message->text);
+    json_time(&object, "created_at", message->sent_ms);
+    json_key(&object, "attachments");
+    str_builder_append_char(&line, '[');
+    for (size_t i = 0; !unsent && i < message->attachment_count; i++) {
+        str_builder_append(&line, i == 0 ? S("") : S(","));
+        json_attachment(&line, &message->attachments[i]);
+    }
+    str_builder_append(&line, S("]"));
+    json_key(&object, "reactions");
+    str_builder_append_char(&line, '[');
+    for (size_t i = 0; !unsent && i < message->reaction_count; i++) {
+        str_builder_append(&line, i == 0 ? S("") : S(","));
+        json_reaction(&line, &message->reactions[i]);
+    }
+    str_builder_append(&line, S("]"));
+    if (!message->from_me) {
+        json_bool(&object, "is_read", message->read);
+        json_time(&object, "date_read", message->read ? message->read_ms : 0);
+    }
+    json_time(&object, "edited_at", message->edited_ms);
+    json_time(&object, "unsent_at", message->unsent_ms);
+    if (message->reaction.len > 0) {
+        json_bool(&object, "is_reaction", true);
+        json_string_always(&object, "reaction_type", message->reaction_type);
+        json_string(&object, "reaction_emoji", str_equal(message->reaction_type, S("custom")) ? message->reaction : (String){ 0 });
+        json_bool(&object, "is_reaction_add", !message->removed);
+        json_string_always(&object, "reacted_to_guid", message->reacted_to_guid);
+    }
+    json_string(&object, "event", S(EVENT_NAME[message->event]));
+    json_string(&object, "member", message->member);
+    json_string(&object, "member_name", message->member_name);
+    json_string(&object, "group_title", message->group_title);
+    json_end(&object);
+    str_builder_append_char(&line, '\n');
+    return str_builder_finish(&line);
+}
+
+static String attachment_name(const Attachment *attachment)
+{
+    return attachment->transfer_name.len > 0 ? attachment->transfer_name
+         : attachment->filename.len > 0      ? attachment->filename
+                                             : S("(unknown)");
+}
+
+String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments)
+{
     if (json) {
-        str_builder_append_format(&line, "{\"id\":%lld,\"chat_id\":%lld,\"sent_at\":\"", (long long)message->id,
-                                  (long long)message->chat_id);
-        append_date(&line, message->sent_ms, true);
-        str_builder_append_format(&line, "\",\"from_me\":%s,\"sender\":", message->from_me ? "true" : "false");
-        json_append_nullable(&line, message->sender);
-        str_builder_append(&line, S(",\"sender_name\":"));
-        json_append_nullable(&line, message->sender_name);
-        str_builder_append(&line, S(",\"text\":"));
-        json_append_quoted(&line, message->text);
-        str_builder_append(&line, S(",\"attachments\":["));
-        for (size_t i = 0; i < message->attachment_count; i++) {
-            str_builder_append(&line, i == 0 ? S("") : S(","));
-            json_append_quoted(&line, message->attachments[i].path);
-        }
-        str_builder_append_format(&line, "],\"edited\":%s,\"unsent\":%s,\"reactions\":[",
-                                  message->edited_ms != 0 ? "true" : "false", message->unsent_ms != 0 ? "true" : "false");
-        for (size_t i = 0; i < message->reaction_count; i++) {
-            const Reaction *reaction = &message->reactions[i];
-            str_builder_append(&line, i == 0 ? S("{\"emoji\":") : S(",{\"emoji\":"));
-            json_append_quoted(&line, reaction->emoji);
-            str_builder_append(&line, S(",\"sender\":"));
-            json_append_nullable(&line, reaction->sender);
-            str_builder_append(&line, S(",\"sender_name\":"));
-            json_append_nullable(&line, reaction->sender_name);
-            str_builder_append(&line, S("}"));
-        }
-        str_builder_append(&line, S("],\"reaction\":"));
-        json_append_nullable(&line, message->reaction);
-        str_builder_append_format(&line, ",\"removed\":%s,\"read\":%s,\"event\":%s,\"member\":",
-                                  message->removed ? "true" : "false", message->read ? "true" : "false",
-                                  EVENT_JSON[message->event]);
-        json_append_nullable(&line, message->member);
-        str_builder_append(&line, S(",\"member_name\":"));
-        json_append_nullable(&line, message->member_name);
-        str_builder_append(&line, S(",\"group_title\":"));
-        json_append_nullable(&line, message->group_title);
-        str_builder_append(&line, S("}\n"));
+        return format_message_json(arena, message, chat);
+    }
+    StringBuilder line = str_builder_create(arena, 256);
+    append_time(&line, message->sent_ms);
+    str_builder_append(&line, message->from_me ? S(" [sent] ") : S(" [recv] "));
+    str_builder_append(&line, message->from_me || message->sender_name.len == 0 ? message_sender(message)
+                                                                                 : message->sender_name);
+    if (message->reaction.len > 0) {
+        str_builder_append_format(&line, " %s %.*s reaction to %.*s\n", message->removed ? "removed" : "added",
+                                  (int)message->reaction.len, message->reaction.data,
+                                  (int)message->reacted_to_guid.len, message->reacted_to_guid.data);
         return str_builder_finish(&line);
     }
-    if (with_chat) {
-        str_builder_append_format(&line, "%lld\t", (long long)message->chat_id);
+    String content = message->event != EVENT_NONE ? event_text(arena, message) : message->text;
+    str_builder_append(&line, S(": "));
+    if (message->unsent_ms != 0) {
+        str_builder_append(&line, S("[unsent]"));
+    } else {
+        str_builder_append(&line, message->edited_ms != 0 ? S("[edited] ") : S(""));
+        str_builder_append(&line, content);
     }
-    append_date(&line, message->sent_ms, false);
-    str_builder_append_char(&line, '\t');
-    Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
-    str_builder_append(&line, cli_person(&sender));
-    str_builder_append_char(&line, '\t');
-    str_builder_append(&line, cli_message_body(arena, message));
     str_builder_append_char(&line, '\n');
+    if (message->attachment_count > 0 && message->unsent_ms == 0 && !attachments) {
+        str_builder_append_format(&line, "  (%zu attachment%s)\n", message->attachment_count,
+                                  message->attachment_count == 1 ? "" : "s");
+    }
+    for (size_t i = 0; attachments && message->unsent_ms == 0 && i < message->attachment_count; i++) {
+        const Attachment *attachment = &message->attachments[i];
+        String name = attachment_name(attachment);
+        str_builder_append_format(&line, "  attachment: name=%.*s mime=%.*s missing=%s path=%.*s\n", (int)name.len,
+                                  name.data, (int)attachment->mime_type.len, attachment->mime_type.data,
+                                  attachment->missing ? "true" : "false", (int)attachment->path.len,
+                                  attachment->path.data);
+    }
     return str_builder_finish(&line);
 }
 

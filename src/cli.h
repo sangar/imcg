@@ -61,12 +61,13 @@ bool cli_parse_time(String text, int64_t *unix_ms);
 // number is seconds.
 bool cli_parse_duration(String text, int64_t *ms);
 
-// cli_format_chat and cli_format_message give one output line, ending in a
-// newline: tab-separated with local times, or with json a JSON object with UTC
-// times. The text form of a message starts with its chat id when with_chat.
+// cli_format_chat and cli_format_message give what imsg prints for a chat or
+// message, ending in a newline: text with UTC times, or with json one JSON
+// object leaving out strings that do not apply. A message's chat fields come
+// from chat. The text form of a message shows its attachments' metadata when
+// attachments, else how many it has.
 String cli_format_chat(Arena *arena, const Chat *chat, bool json);
-// The text form shows contact names, when filled in, instead of handles.
-String cli_format_message(Arena *arena, const Message *message, bool json, bool with_chat);
+String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments);
 // cli_message_body is the text form's last column: the text with its marks,
 // attachments and tapbacks, or what a tapback did.
 String cli_message_body(Arena *arena, const Message *message);
