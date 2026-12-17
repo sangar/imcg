@@ -50,6 +50,7 @@ ChatDbFixture *chatdb_fixture_open(Arena *arena, const char *path)
 void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
 {
     sqlite3_stmt *statement;
+    must(sqlite3_exec(fixture->handle, "BEGIN", NULL, NULL, NULL));
     must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'msg-' || ?1, ?8 * ?5, ?9 * ?5,"
                             " CASE WHEN ?10 > 0 THEN 'p:0/msg-' || ?10 END, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17 * ?5,"
                             " CASE WHEN ?18 > 0 THEN 'msg-' || ?18 END, CASE WHEN ?6 THEN 'me@example.com' END)", -1, &statement, NULL));
@@ -102,6 +103,7 @@ void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
         must(sqlite3_step(statement));
         must(sqlite3_finalize(statement));
     }
+    must(sqlite3_exec(fixture->handle, "COMMIT", NULL, NULL, NULL));
 }
 
 void chatdb_fixture_close(ChatDbFixture *fixture)

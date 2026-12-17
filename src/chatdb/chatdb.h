@@ -145,6 +145,9 @@ String chatdb_default_path(Arena *arena);
 // the Full Disk Access hint, since that is the usual reason.
 [[nodiscard]] Error chatdb_open(Arena *arena, String path, ChatDb **db, Err *err);
 void chatdb_close(ChatDb *db);
+// chatdb_interrupt makes the read that db is in the middle of fail soon. Any
+// thread may call it, until chatdb_close.
+void chatdb_interrupt(ChatDb *db);
 
 // chatdb_chats lists up to limit chats with messages, latest first, in arena.
 [[nodiscard]] Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err);

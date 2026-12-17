@@ -2,6 +2,7 @@
 
 #include "mc/core/base.h"
 #include "mc/platform/platform.h"
+#include "mc/platform/terminal.h"
 
 #include "chatdb/chatdb.c"
 #include "cli.c"
@@ -9,7 +10,10 @@
 #include "send.c"
 #include "typedstream.c"
 #include "watch_cmd.c"
+#include "loader.c"
 #include "tui.c"
+
+enum { EXIT_USAGE = 2, EXIT_INTERRUPTED = 130, STANDARD_INPUT = 0, STANDARD_OUTPUT = 1 };
 
 static int fail(const Err *err)
 {
@@ -238,7 +242,12 @@ int main(int argc, char **argv)
     Err err;
     if (cli_parse(argc, argv, &options, &err) != ERR_OK) {
         fprintf(stderr, "imcg: %s\n%s", err.msg, CLI_USAGE);
-        return 2;
+        return EXIT_USAGE;
+    }
+    if (options.command == COMMAND_TUI &&
+        !(terminal_is_terminal(STANDARD_INPUT) && terminal_is_terminal(STANDARD_OUTPUT))) {
+        fprintf(stderr, "imcg: the full-screen view needs a terminal; run imcg chats, history, watch or send instead\n");
+        return EXIT_USAGE;
     }
     if (options.command == COMMAND_SEND) {
         return send_message(&options);
@@ -252,10 +261,11 @@ int main(int argc, char **argv)
     }
     Contacts *contacts = contacts_load(arena, options.no_contacts ? S("") : contacts_default_dir(arena));
     if (options.command == COMMAND_TUI) {
-        Error error = tui_run(db, contacts, &err);
+        bool interrupted;
+        Error error = run_tui(db, contacts, &interrupted, &err);
         chatdb_close(db);
         arena_destroy(arena);
-        return error == ERR_OK ? 0 : fail(&err);
+        return error != ERR_OK ? fail(&err) : interrupted ? EXIT_INTERRUPTED : 0;
     }
     int status = options.command == COMMAND_CHATS     ? print_chats(db, arena, contacts, &options)
                  : options.command == COMMAND_HISTORY ? print_history(db, arena, contacts, &options)

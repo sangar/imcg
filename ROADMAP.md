@@ -25,7 +25,7 @@ All four commands work against Messages.app, checked by hand on 13 November. `se
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | imsg's command lines and output, see [PLAN.md](PLAN.md) | 21 November 2026 | 157 checks, green |
+| imcg | The TUI on libtui | 17 December 2026 | 181 checks, green |
 
 ## Proof of concept
 
@@ -101,7 +101,8 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 ## TUI
 
-- [x] **A full-screen TUI** (`imcg` with no arguments), done on 13 November: chats on the left with unread marks kept in memory, the open chat's last 300 messages on the right, an input line that sends on a worker thread, and updates every 250 ms. `src/tui.c` keeps update and draw pure and is tested by feeding keys and comparing screen rows. Older history beyond 300 messages and mouse support are not done.
+- [x] **A full-screen TUI** (`imcg` with no arguments), done on 13 November: chats on the left with unread marks kept in memory, the open chat's last 300 messages on the right, an input line that sends on a worker thread, and updates every 250 ms. `src/tui.c` is tested by feeding keys and comparing what the screen shows. Older history beyond 300 messages and mouse support are not done.
+- [x] **The TUI on libtui,** done on 17 December: panes with focus, a filter for the chats, a search in the messages, a message box with readline's keys, a help dialog, hints and errors on the last line, and the terminal's own colours. `src/loader.c` reads `chat.db` on a thread of its own, since a read takes 30 to 200 ms in a database of 300,000 messages. `q` quits; Esc no longer does. The mouse stays off, so the terminal can still select text.
 - [x] **Contact names voted across accounts:** the name with the most weight wins, since the same person often has cards in several accounts. An account weighs its number of cards, halved for each month since its database last changed, so the main account in use outvotes small and abandoned ones.
 
 ## System messages

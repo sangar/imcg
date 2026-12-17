@@ -1,120 +1,384 @@
 #include "tui.h"
 
+#include <assert.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
-#include "mc/platform/terminal.h"
+#include "mc/platform/platform.h"
 #include "mc/term/ansi.h"
-#include "mc/term/draw.h"
-#include "mc/text/utf8.h"
+#include "mc/term/logbuf.h"
+#include "mc/text/unicode.h"
+#include "tui/canvas.h"
+#include "tui/element.h"
+#include "tui/hints.h"
+#include "tui/input.h"
+#include "tui/list.h"
+#include "tui/log.h"
+#include "tui/session.h"
+#include "tui/text.h"
+
+#include "cli.h"
+#include "loader.h"
+#include "send.h"
 
 enum {
-    CHAT_LIMIT = 200,
-    MESSAGE_LIMIT = 300,
-    CHAT_COLUMN_MAX = 32,
-    POLL_MS = 250,
-    READ_BUFFER = 4096,
+    MIN_WIDTH = 60,
+    MIN_HEIGHT = 15,
+    CHATS_WIDTH_MAX = 32,
+    COMPOSER_ROWS_MAX = 5,
+    LIST_MARGIN = 2,
+    NAME_COLUMN = 3, // after the selection's marker and the unread mark
+    DRAFT_BYTES = 4096,
+    FILTER_BYTES = 128,
+    LOG_LINES = 1 << 16,
+    LOG_BYTES = 1 << 24,
+    NOTICE_MS = 3000,
+    SEND_CHECK_MS = 100,
+    GLYPH_CURSOR = 0x2588, // █
 };
 
-static const char SCREEN_SETUP[] = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?2004h";
-static const char SCREEN_RESTORE[] = "\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l";
+// These are exactly the terminal's own colours at COLOR_DEPTH_16, the depth
+// the view is drawn at, so the user's theme picks their shades.
+static const Rgb BLACK = { 0, 0, 0 };
+static const Rgb RED = { 205, 0, 0 };
+static const Rgb CYAN = { 0, 205, 205 };
+static const Rgb WHITE = { 229, 229, 229 };
 
-static const Rgb TEXT = { 220, 220, 220 };
-static const Rgb DIM = { 130, 130, 130 };
-static const Rgb ACCENT = { 90, 160, 255 };
-static const Rgb BACKGROUND = { 20, 20, 24 };
-static const Rgb SELECTED = { 45, 55, 75 };
+// ---- state ----
 
-// ---- update ----
+typedef struct View View;
 
-static void input_append(Tui *tui, String text)
+// TextBox is text being edited: the message, or what a pane is searched for.
+typedef struct TextBox {
+    View *view;
+    Element element;
+    TuiText text;
+    const char *prompt;
+    bool multiline;
+} TextBox;
+
+// Label is text an element borrows, kept here until it is replaced.
+typedef struct Label {
+    Arena *arena;
+    String text;
+} Label;
+
+typedef struct KeyHelp {
+    const char *keys;
+    const char *action;
+} KeyHelp;
+
+typedef struct Help {
+    const KeyHelp *keys;
+    size_t count;
+} Help;
+
+// SendJob is one send on a worker thread, which sets done when it has finished.
+typedef struct SendJob {
+    Arena *arena;
+    String name;
+    String guid;
+    String text;
+    Thread thread;
+    Error result;
+    Err err;
+    atomic_bool done;
+} SendJob;
+
+typedef enum Ending { END_NONE, END_QUIT, END_INTERRUPTED } Ending;
+
+// View is the full-screen view: the chats on the left, the open chat's
+// messages on the right, the message being written below them, and a line of
+// hints, notices or a search at the bottom. names are the chats' as shown.
+// unread marks chats with messages you have not read; moving to one clears its
+// mark, but not the chat shown at start, and only in memory, since imcg never
+// writes chat.db. rows are the chats the filter keeps, and first_lines where
+// each message starts in log.
+struct View {
+    Arena *scratch;
+    Tui *ui;
+    Loader *loader;
+    SendJob *job;
+    Ending ending;
+
+    Arena *chats_arena;
+    Chat *chats;
+    String *names;
+    bool *unread;
+    size_t chat_count;
+    size_t *rows;
+    size_t row_count;
+    size_t open;
+
+    Arena *messages_arena;
+    Message *messages;
+    uint64_t *first_lines;
+    size_t message_count;
+    int64_t shown_chat; // the one messages are from, or 0
+    LogBuffer *log;
+    TuiLogPosition position;
+
+    Element chat_list;
+    Element log_view;
+    TextBox composer;
+    TextBox chat_filter;
+    TextBox message_search;
+    Element hints;
+    Element hinted; // the pane hints are for
+    Element notice;
+    Element help;
+    Element discard;
+
+    Label chats_info;
+    Label messages_title;
+    Label messages_info;
+    Label composer_title;
+    Label composer_info;
+    Label notice_text;
+    bool notice_is_error;
+    int64_t notice_until_ms;
+    Help help_shown;
+};
+
+// ---- text ----
+
+// one_line is text as a label can show it: on one line, its control characters
+// shown by cli_printable.
+static String one_line(Arena *arena, String text)
 {
-    if (tui->input_len + text.len <= TUI_INPUT_CAPACITY) {
-        memcpy(tui->input + tui->input_len, text.data, text.len);
-        tui->input_len += text.len;
+    String line = str_replace_all(arena, cli_printable(arena, text), S("\n"), S(" "));
+    return unicode_nfc(arena, str_replace_all(arena, line, S("\t"), S(" ")));
+}
+
+// fit cuts text to columns, ending in an ellipsis when it does not fit.
+static String fit(Arena *arena, String text, int columns)
+{
+    if (unicode_width(text) <= (size_t)columns) {
+        return text;
+    }
+    return str_concat(arena, ansi_truncate(text, (size_t)columns - 1), S("…"));
+}
+
+static void label_replace(Label *label, String text)
+{
+    arena_reset(label->arena);
+    label->text = str_copy(label->arena, text);
+}
+
+// border_label puts text on the border of element with set, one of
+// element_set_title and element_set_info, which would compare a new text with
+// the old one they borrowed.
+static void border_label(Label *label, Element element, void (*set)(Element element, String text, TuiColor color),
+                         String text)
+{
+    if (!str_equal(label->text, text)) {
+        set(element, (String){ 0 }, (TuiColor){ 0 });
+        label_replace(label, text);
+        set(element, label->text, (TuiColor){ 0 });
     }
 }
 
-static void input_delete_last(Tui *tui)
+[[gnu::format(printf, 3, 4)]] static void show_notice(View *view, bool is_error, const char *format, ...)
 {
-    while (tui->input_len > 0) {
-        unsigned char byte = (unsigned char)tui->input[--tui->input_len];
-        if ((byte & 0xC0) != 0x80) {
-            return;
+    ArenaMark mark = arena_mark(view->scratch);
+    va_list args;
+    va_start(args, format);
+    label_replace(&view->notice_text, one_line(view->scratch, str_format_va(view->scratch, format, args)));
+    va_end(args);
+    view->notice_is_error = is_error;
+    view->notice_until_ms = is_error ? INT64_MAX : tui_now_ms(view->ui) + NOTICE_MS;
+    element_invalidate(view->notice, WORK_PAINT);
+    arena_release(mark);
+}
+
+static void clear_notice(View *view)
+{
+    label_replace(&view->notice_text, (String){ 0 });
+    view->notice_until_ms = INT64_MAX;
+    element_invalidate(view->notice, WORK_PAINT);
+}
+
+static const Chat *open_chat(const View *view)
+{
+    return view->chat_count > 0 ? &view->chats[view->open] : nullptr;
+}
+
+static void focus(Element element)
+{
+    Error focused = element_focus(element, nullptr);
+    assert(focused == ERR_OK);
+}
+
+static bool has_focus(const View *view, Element element)
+{
+    return element_equal(tui_focused(view->ui), element);
+}
+
+static bool is_shown(Element element)
+{
+    return !element_hidden(element);
+}
+
+static void present(Element element)
+{
+    Error presented = tui_present(element, nullptr);
+    assert(presented == ERR_OK);
+}
+
+// ---- chats ----
+
+// open_chat_at makes the chat at index the open one. Its messages follow from
+// the loader, and until then the last ones stay, under their chat's name.
+static void open_chat_at(View *view, size_t index)
+{
+    view->open = index;
+    loader_open_chat(view->loader, &view->chats[index]);
+}
+
+static void mark_open_read(View *view)
+{
+    if (view->chat_count > 0) {
+        view->unread[view->open] = false;
+        element_invalidate(view->chat_list, WORK_PAINT);
+    }
+}
+
+static void chat_moved(Element list, size_t row, void *state)
+{
+    View *view = state;
+    open_chat_at(view, view->rows[row]);
+    mark_open_read(view);
+}
+
+// filter_chats keeps the chats whose names hold the filter. The open chat
+// stays selected, or the first one kept is opened instead.
+static void filter_chats(View *view)
+{
+    ArenaMark mark = arena_mark(view->scratch);
+    String wanted = unicode_lower(view->scratch, unicode_nfc(view->scratch, tui_text_string(&view->chat_filter.text)));
+    size_t selected = SIZE_MAX;
+    view->row_count = 0;
+    for (size_t i = 0; i < view->chat_count; i++) {
+        if (wanted.len == 0 || str_contains(unicode_lower(view->scratch, view->names[i]), wanted)) {
+            selected = i == view->open ? view->row_count : selected;
+            view->rows[view->row_count++] = i;
         }
     }
+    arena_release(mark);
+    tui_list_set_count(view->chat_list, view->row_count);
+    element_invalidate(view->chat_list, WORK_PAINT);
+    if (selected == SIZE_MAX && view->row_count > 0) {
+        selected = 0;
+        open_chat_at(view, view->rows[0]);
+    }
+    if (selected != SIZE_MAX) {
+        tui_list_select(view->chat_list, selected);
+    }
 }
 
-static TuiAction select_chat(Tui *tui, size_t index)
+// is_same_chat is whether two lists' chats are one: the newest of merged
+// chats, whose id the merged one has, can change.
+static bool is_same_chat(const Chat *a, const Chat *b)
 {
-    if (index >= tui->chat_count || index == tui->selected) {
-        return TUI_NONE;
-    }
-    tui->selected = index;
-    tui->scroll = 0;
-    return TUI_OPEN_CHAT;
+    return chat_ids_contain(a->ids, a->id_count, b->id) || chat_ids_contain(b->ids, b->id_count, a->id);
 }
 
-TuiAction tui_handle(Tui *tui, Event event)
+// is_unread is whether chat, listed anew, gets a mark: when chat.db has unread
+// messages in it and it was not opened here, or when a message arrived in it
+// while another chat was open.
+static bool is_unread(const View *view, const Chat *chat, const Loaded *loaded)
 {
-    if (event.key == KEY_ESCAPE || (event.ctrl && event.codepoint == 'c')) {
-        return TUI_QUIT;
+    bool unread = chat->unread_count > 0;
+    for (size_t i = 0; i < view->chat_count; i++) {
+        unread = unread && (view->unread[i] || !is_same_chat(&view->chats[i], chat));
     }
-    switch (event.key) {
-    case KEY_UP:
-        return tui->selected == 0 ? TUI_NONE : select_chat(tui, tui->selected - 1);
-    case KEY_DOWN:
-        return select_chat(tui, tui->selected + 1);
-    case KEY_PAGE_UP:
-        tui->scroll += 10;
-        return TUI_NONE;
-    case KEY_PAGE_DOWN:
-        tui->scroll = tui->scroll > 10 ? tui->scroll - 10 : 0;
-        return TUI_NONE;
-    case KEY_BACKSPACE:
-        input_delete_last(tui);
-        return TUI_NONE;
-    case KEY_ENTER:
-        return tui->input_len > 0 && tui->chat_count > 0 ? TUI_SEND : TUI_NONE;
-    case KEY_PASTE:
-        input_append(tui, input_paste_text(event.raw));
-        return TUI_NONE;
-    case KEY_CHAR: {
-        if (event.ctrl) {
-            return TUI_NONE;
-        }
-        char bytes[UTF8_MAX_BYTES];
-        input_append(tui, (String){ bytes, utf8_encode(event.codepoint, bytes) });
-        return TUI_NONE;
+    const Chat *open = open_chat(view);
+    if (open != nullptr && is_same_chat(open, chat)) {
+        return unread;
     }
-    default:
-        return TUI_NONE;
+    for (size_t i = 0; i < loaded->arrived_count; i++) {
+        unread = unread || chat_ids_contain(chat->ids, chat->id_count, loaded->arrived[i]);
     }
+    return unread;
 }
 
-// ---- draw ----
-
-static int chat_column_width(int width)
+static void show_chats(View *view, const Loaded *loaded)
 {
-    int third = width / 3;
-    return third < CHAT_COLUMN_MAX ? third : CHAT_COLUMN_MAX;
+    Arena *arena = loaded->arena;
+    size_t count = loaded->chat_count;
+    String *names = arena_push(arena, (count + 1) * sizeof *names);
+    bool *unread = arena_push(arena, (count + 1) * sizeof *unread);
+    size_t *rows = arena_push(arena, (count + 1) * sizeof *rows);
+    const Chat *was_open = open_chat(view);
+    size_t open = SIZE_MAX;
+    for (size_t i = 0; i < count; i++) {
+        names[i] = one_line(arena, loaded->chats[i].name);
+        unread[i] = is_unread(view, &loaded->chats[i], loaded);
+        open = was_open != nullptr && is_same_chat(was_open, &loaded->chats[i]) ? i : open;
+    }
+    arena_destroy(view->chats_arena);
+    view->chats_arena = arena;
+    view->chats = loaded->chats;
+    view->names = names;
+    view->unread = unread;
+    view->chat_count = count;
+    view->rows = rows;
+    view->open = open == SIZE_MAX ? 0 : open;
+    if (open == SIZE_MAX && count > 0) {
+        open_chat_at(view, 0);
+    }
+    if (count == 0) {
+        tui_log_set_placeholder(view->log_view, S("No messages yet"));
+    }
+    filter_chats(view);
 }
 
-static void draw_chats(const Tui *tui, Screen *screen, Rect area, Arena *arena)
+static void paint_chat(Canvas *canvas, size_t row, bool selected, const void *state)
 {
-    size_t first = tui->selected >= (size_t)area.height ? tui->selected - (size_t)area.height + 1 : 0;
-    for (int row = 0; row < area.height && first + (size_t)row < tui->chat_count; row++) {
-        size_t i = first + (size_t)row;
-        Rect line = { area.x, area.y + row, area.width, 1 };
-        if (i == tui->selected) {
-            screen_paint(screen, line, SELECTED);
-        }
-        screen_text(screen, area.x, line.y, 2, tui->unread[i] ? S("• ") : S("  "), ACCENT, ATTR_BOLD);
-        screen_text(screen, area.x + 2, line.y, area.width - 2, cli_printable(arena, tui->chats[i].name), TEXT,
-                    tui->unread[i] ? ATTR_BOLD : 0);
+    const View *view = state;
+    size_t chat = view->rows[row];
+    Screen *screen = canvas_screen(canvas);
+    int width = canvas_size(canvas).width;
+    bool barred = selected && has_focus(view, view->chat_list);
+    uint8_t own = barred ? 0 : ATTR_DEFAULT_FG;
+    uint8_t bold = selected || view->unread[chat] ? ATTR_BOLD : 0;
+    if (barred) {
+        screen_paint(screen, (Rect){ 0, 0, width, 1 }, WHITE);
     }
+    if (selected) {
+        canvas_text(canvas, 0, 0, S(">"), BLACK, own);
+    }
+    if (view->unread[chat]) {
+        canvas_text(canvas, 1, 0, S("•"), barred ? BLACK : CYAN, ATTR_BOLD);
+    }
+    ArenaMark mark = arena_mark(view->scratch);
+    String name = fit(view->scratch, view->names[chat], width - NAME_COLUMN);
+    canvas_text(canvas, NAME_COLUMN, 0, name, BLACK, own | bold);
+    arena_release(mark);
 }
+
+// paint_no_chats says why the list is empty.
+static void paint_no_chats(Canvas *canvas, const void *state)
+{
+    const View *view = state;
+    if (view->row_count > 0) {
+        return;
+    }
+    ArenaMark mark = arena_mark(view->scratch);
+    String filter = tui_text_string(&view->chat_filter.text);
+    String reason = view->chats_arena == nullptr ? S("Loading chats…")
+                    : view->chat_count == 0    ? S("No chats in Messages yet")
+                                               : str_format(view->scratch, "No chats match “%.*s”. Esc clears the filter.",
+                                                            (int)filter.len, filter.data);
+    TuiSize size = canvas_size(canvas);
+    screen_wrapped(canvas_screen(canvas), (Rect){ 1, 0, size.width - 2, size.height }, 0, reason,
+                   (TextStyle){ .attrs = ATTR_DEFAULT_FG });
+    arena_release(mark);
+}
+
+// ---- messages ----
 
 // message_line is "HH:MM sender: body", the time dimmed and the sender bold,
 // after a gutter holding a bold dot for a received message not yet read, and
@@ -127,358 +391,812 @@ static String message_line(Arena *arena, const Message *message, bool shows_read
     localtime_r(&seconds, &parts);
     strftime(time_text, sizeof time_text, "%H:%M", &parts);
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
-    String who = cli_printable(arena, cli_person(&sender));
+    String who = one_line(arena, cli_person(&sender));
     String body = cli_printable(arena, cli_message_body(arena, message));
     bool unread = !message->from_me && !message->read && message->event == EVENT_NONE;
-    return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", unread ? "\x1b[1m•\x1b[0m " : "  ",
+    return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s\n", unread ? "\x1b[1;36m•\x1b[0m " : "  ",
                       time_text, (int)who.len, who.data, (int)body.len, body.data,
                       shows_read ? " \x1b[2mread\x1b[0m" : "");
 }
 
 // last_sent is the index of the newest message from me, or message_count.
-static size_t last_sent(const Tui *tui)
+static size_t last_sent(const View *view)
 {
-    for (size_t i = tui->message_count; i > 0; i--) {
-        if (tui->messages[i - 1].from_me) {
+    for (size_t i = view->message_count; i > 0; i--) {
+        if (view->messages[i - 1].from_me) {
             return i - 1;
         }
     }
-    return tui->message_count;
+    return view->message_count;
 }
 
-// draw_messages lays the messages out from the bottom up, newest last, moved
-// up by scroll rows. As in Messages, only the newest of mine says it was read.
-static void draw_messages(const Tui *tui, Screen *screen, Rect area, Arena *arena)
+// message_at_bottom is the index of the newest message in view.
+static size_t message_at_bottom(const View *view)
 {
-    TextStyle style = { .fg = TEXT };
-    int bottom = area.y + area.height + tui->scroll;
-    size_t newest_mine = last_sent(tui);
-    for (size_t i = tui->message_count; i > 0 && bottom > area.y; i--) {
-        const Message *message = &tui->messages[i - 1];
-        String line = message_line(arena, message, i - 1 == newest_mine && message->read);
-        int rows = wrapped_rows(ansi_strip(arena, line), area.width);
-        int top = bottom - rows;
-        int skip = top < area.y ? area.y - top : 0;
-        int visible_bottom = bottom < area.y + area.height ? bottom : area.y + area.height;
-        if (visible_bottom > top + skip) {
-            Rect rect = { area.x, top + skip, area.width, visible_bottom - top - skip };
-            screen_wrapped(screen, rect, skip, line, style);
+    size_t i = view->message_count - 1;
+    while (view->position.held && i > 0 && view->first_lines[i] > view->position.anchor) {
+        i--;
+    }
+    return i;
+}
+
+// write_log writes the messages to log anew. As in Messages, only the newest
+// of mine says it was read.
+static void write_log(View *view)
+{
+    logbuf_clear(view->log);
+    size_t newest_mine = last_sent(view);
+    for (size_t i = 0; i < view->message_count; i++) {
+        const Message *message = &view->messages[i];
+        ArenaMark mark = arena_mark(view->scratch);
+        view->first_lines[i] = logbuf_end(view->log);
+        logbuf_write(view->log, message_line(view->scratch, message, i == newest_mine && message->read));
+        arena_release(mark);
+    }
+}
+
+// show_messages replaces the messages shown. A view scrolled up in the same
+// chat stays at its message, and at the oldest one when that is gone.
+static void show_messages(View *view, const Loaded *loaded)
+{
+    const Chat *open = open_chat(view);
+    if (open == nullptr || !chat_ids_contain(open->ids, open->id_count, loaded->chat_id)) {
+        arena_destroy(loaded->arena);
+        return;
+    }
+    bool holds = view->position.held && view->message_count > 0 &&
+                 chat_ids_contain(open->ids, open->id_count, view->shown_chat);
+    size_t bottom = holds ? message_at_bottom(view) : 0;
+    int64_t held_id = holds ? view->messages[bottom].id : 0;
+    uint64_t held_line = holds ? view->position.anchor - view->first_lines[bottom] : 0;
+
+    arena_destroy(view->messages_arena);
+    view->messages_arena = loaded->arena;
+    view->messages = loaded->messages;
+    view->message_count = loaded->message_count;
+    view->first_lines = arena_push(loaded->arena, (loaded->message_count + 1) * sizeof *view->first_lines);
+    view->shown_chat = loaded->chat_id;
+    write_log(view);
+
+    view->position = (TuiLogPosition){ .held = holds, .anchor = logbuf_first(view->log) };
+    for (size_t i = 0; holds && i < view->message_count; i++) {
+        if (view->messages[i].id == held_id) {
+            view->position.anchor = view->first_lines[i] + held_line;
         }
-        bottom = top;
     }
+    tui_log_set_placeholder(view->log_view, S("No messages in this chat"));
+    tui_log_show(view->log_view, view->log, &view->position);
 }
 
-static void draw_input(const Tui *tui, Screen *screen, Rect line)
+static void show_loaded(View *view, const Loaded *loaded)
 {
-    String input = { tui->input, tui->input_len };
-    int prompt = screen_text(screen, line.x, line.y, line.width, S("> "), ACCENT, ATTR_BOLD);
-    int room = line.width - prompt - 1;
-    size_t width = ansi_width(input);
-    String shown = input;
-    while (width > (size_t)room && shown.len > 0) {
-        size_t position = 0;
-        uint32_t codepoint;
-        utf8_decode(shown, &position, &codepoint);
-        shown = str_slice(shown, position, shown.len);
-        width = ansi_width(shown);
+    switch (loaded->kind) {
+    case LOADED_CHATS:
+        show_chats(view, loaded);
+        break;
+    case LOADED_MESSAGES:
+        show_messages(view, loaded);
+        break;
+    case LOADED_FAILURE:
+        show_notice(view, true, "%s", loaded->err.msg);
+        arena_destroy(loaded->arena);
+        break;
     }
-    int used = screen_text(screen, line.x + prompt, line.y, room, shown, TEXT, 0);
-    screen_glyph(screen, line.x + prompt + used, line.y, 0x2588, ACCENT, 0);
 }
 
-void tui_draw(const Tui *tui, Screen *screen, Arena *arena)
-{
-    int width = screen_width(screen);
-    int height = screen_height(screen);
-    screen_paint(screen, (Rect){ 0, 0, width, height }, BACKGROUND);
-    int left = chat_column_width(width);
-    draw_chats(tui, screen, (Rect){ 0, 0, left, height }, arena);
-    for (int y = 0; y < height; y++) {
-        screen_glyph(screen, left, y, 0x2502, DIM, 0);
-    }
-    int x = left + 2;
-    int right = width - x;
-    if (tui->chat_count > 0) {
-        screen_text(screen, x, 0, right, cli_printable(arena, tui->chats[tui->selected].name), ACCENT, ATTR_BOLD);
-    }
-    draw_text_right(screen, width, 0, tui->status, DIM, 0);
-    draw_messages(tui, screen, (Rect){ x, 2, right, height - 4 }, arena);
-    for (int column = x; column < width; column++) {
-        screen_glyph(screen, column, height - 2, 0x2500, DIM, 0);
-    }
-    draw_input(tui, screen, (Rect){ x, height - 1, right, 1 });
-}
-
-// ---- run ----
-
-// SendJob is one send on a worker thread; done is set, and the terminal woken,
-// when it has finished.
-typedef struct SendJob {
-    Arena *arena;
-    String guid;
-    String text;
-    Terminal *terminal;
-    Thread thread;
-    Error result;
-    Err err;
-    atomic_bool done;
-} SendJob;
+// ---- sending ----
 
 static void *run_send(void *argument)
 {
     SendJob *job = argument;
     job->result = message_send_to_chat(job->arena, job->guid, CONTENT_TEXT, job->text, &job->err);
     atomic_store(&job->done, true);
-    terminal_wake(job->terminal);
     return nullptr;
-}
-
-typedef struct View {
-    Tui tui;
-    ChatDb *db;
-    const Contacts *contacts;
-    Arena *chats_arena;
-    Arena *messages_arena;
-    Terminal *terminal;
-    SendJob *job;
-    char status[256];
-} View;
-
-[[nodiscard]] static Error load_messages(View *view, Err *err)
-{
-    Tui *tui = &view->tui;
-    arena_reset(view->messages_arena);
-    tui->messages = NULL;
-    tui->message_count = 0;
-    if (tui->chat_count == 0) {
-        return ERR_OK;
-    }
-    const Chat *chat = &tui->chats[tui->selected];
-    Error error = chatdb_history(view->db, view->messages_arena, chat->ids, chat->id_count, MESSAGE_LIMIT,
-                                 &(MessageFilter){ 0 }, &tui->messages, &tui->message_count, err);
-    for (size_t i = 0; i < tui->message_count; i++) {
-        contacts_name_people(view->contacts, view->messages_arena, &tui->messages[i]);
-    }
-    return error;
-}
-
-// load_chats reloads the chat list, newest first, keeping the selected chat by
-// id. A chat is marked unread when chat.db has unread messages in it, unless
-// it was opened here since, or when newly_unread names it.
-[[nodiscard]] static Error load_chats(View *view, const int64_t *newly_unread, size_t newly_count, Err *err)
-{
-    Tui *tui = &view->tui;
-    Arena *arena = arena_create(0);
-    Chat *chats;
-    size_t count;
-    Error error = contacts_chats(view->db, view->contacts, arena, CHAT_LIMIT, &chats, &count, err);
-    if (error != ERR_OK) {
-        arena_destroy(arena);
-        return error;
-    }
-    int64_t selected_id = tui->chat_count > 0 ? tui->chats[tui->selected].id : 0;
-    bool *unread = arena_push(arena, (count + 1) * sizeof *unread);
-    size_t selected = 0;
-    for (size_t i = 0; i < count; i++) {
-        bool not_opened = true;
-        for (size_t j = 0; j < tui->chat_count; j++) {
-            if (tui->chats[j].id == chats[i].id) {
-                not_opened = tui->unread[j];
-            }
-        }
-        unread[i] = not_opened && chats[i].unread_count > 0;
-        for (size_t j = 0; j < newly_count; j++) {
-            unread[i] = unread[i] || chat_ids_contain(chats[i].ids, chats[i].id_count, newly_unread[j]);
-        }
-        if (chats[i].id == selected_id) {
-            selected = i;
-        }
-    }
-    if (view->chats_arena != NULL) {
-        arena_destroy(view->chats_arena);
-    }
-    view->chats_arena = arena;
-    tui->chats = chats;
-    tui->unread = unread;
-    tui->chat_count = count;
-    tui->selected = selected;
-    return ERR_OK;
-}
-
-static void set_status(View *view, const char *text)
-{
-    snprintf(view->status, sizeof view->status, "%s", text);
-    view->tui.status = S(view->status);
 }
 
 static void start_send(View *view)
 {
-    Tui *tui = &view->tui;
-    if (view->job != NULL) {
-        set_status(view, "still sending…");
+    const Chat *chat = open_chat(view);
+    String text = tui_text_string(&view->composer.text);
+    if (chat == nullptr || str_trim(text).len == 0) {
+        return;
+    }
+    if (view->job != nullptr) {
+        show_notice(view, true, "still sending the last message; send this one after it");
         return;
     }
     Arena *arena = arena_create(0);
     SendJob *job = arena_push(arena, sizeof *job);
     *job = (SendJob){
         .arena = arena,
-        .guid = str_copy(arena, tui->chats[tui->selected].guid),
-        .text = str_copy(arena, (String){ tui->input, tui->input_len }),
-        .terminal = view->terminal,
+        .name = str_copy(arena, view->names[view->open]),
+        .guid = str_copy(arena, chat->guid),
+        .text = str_copy(arena, text),
     };
     if (thread_start(&job->thread, run_send, job, &job->err) != ERR_OK) {
-        set_status(view, job->err.msg);
+        show_notice(view, true, "%s", job->err.msg);
         arena_destroy(arena);
         return;
     }
     view->job = job;
-    tui->input_len = 0;
-    set_status(view, "sending…");
+    tui_text_clear(&view->composer.text);
+    view->position = (TuiLogPosition){ 0 };
+    element_invalidate(view->log_view, WORK_PAINT);
 }
 
-// finish_send collects a finished send and says how it went.
+// finish_send says how a finished send went. The text of one that failed goes
+// back to be sent again, unless another is being written.
 static void finish_send(View *view)
 {
     SendJob *job = view->job;
-    if (job == NULL || !atomic_load(&job->done)) {
+    if (job == nullptr || !atomic_load(&job->done)) {
         return;
     }
     thread_join(&job->thread);
-    set_status(view, job->result == ERR_OK ? "sent" : job->err.msg);
+    if (job->result == ERR_OK) {
+        show_notice(view, false, "Sent to %.*s", (int)job->name.len, job->name.data);
+    } else {
+        show_notice(view, true, "not sent to %.*s: %s", (int)job->name.len, job->name.data, job->err.msg);
+    }
+    if (job->result != ERR_OK && view->composer.text.len == 0) {
+        tui_text_set(&view->composer.text, job->text);
+        element_invalidate(view->composer.element, WORK_PAINT);
+    }
     arena_destroy(job->arena);
-    view->job = NULL;
+    view->job = nullptr;
 }
 
-// read_events reads what has arrived and applies each key, stopping early to
-// quit, open a chat or send.
-static TuiAction read_events(View *view)
+// ---- text boxes ----
+
+static bool is_char(const Event *event, uint32_t codepoint)
 {
-    char bytes[READ_BUFFER];
-    size_t len = 0;
-    unsigned char byte;
-    while (len < sizeof bytes && terminal_read_byte(view->terminal, len == 0 ? 0 : 5, &byte)) {
-        bytes[len++] = (char)byte;
-    }
-    TuiAction last = TUI_NONE;
-    size_t at = 0;
-    while (at < len) {
-        Event event;
-        size_t used;
-        input_decode((String){ bytes + at, len - at }, true, &event, &used);
-        at += used == 0 ? 1 : used;
-        TuiAction action = tui_handle(&view->tui, event);
-        if (action == TUI_QUIT) {
-            return TUI_QUIT;
-        }
-        if (action == TUI_SEND) {
-            start_send(view);
-        }
-        if (action == TUI_OPEN_CHAT) {
-            last = TUI_OPEN_CHAT;
-        }
-    }
-    return last;
+    return event->key == KEY_CHAR && !event->ctrl && !event->alt && event->codepoint == codepoint;
 }
 
-[[nodiscard]] static Error follow(View *view, MessageWatch *watch, Err *err)
+static bool is_ctrl(const Event *event, uint32_t codepoint)
+{
+    return event->key == KEY_CHAR && event->ctrl && event->codepoint == codepoint;
+}
+
+// text_columns is how wide the text of a box width columns wide wraps, with
+// room for the cursor after a full row.
+static int text_columns(const TextBox *box, int width)
+{
+    return width - (int)unicode_width(S(box->prompt)) - 1;
+}
+
+// paint_text_box draws the rows around the cursor, which is a block after the
+// text or an underline on a character, so that it shows without colour.
+static void paint_text_box(Canvas *canvas, const void *state)
+{
+    const TextBox *box = state;
+    Arena *scratch = box->view->scratch;
+    ArenaMark mark = arena_mark(scratch);
+    TuiSize size = canvas_size(canvas);
+    int x = canvas_text(canvas, 0, 0, S(box->prompt), BLACK, ATTR_DEFAULT_FG | ATTR_BOLD);
+    String text = tui_text_string(&box->text);
+    TuiTextLayout layout = tui_text_layout(scratch, text, box->text.cursor, text_columns(box, size.width));
+    size_t height = (size_t)size.height;
+    size_t first = layout.cursor_row >= height ? layout.cursor_row - height + 1 : 0;
+    for (size_t i = first; i < layout.count && i < first + height; i++) {
+        canvas_text(canvas, x, (int)(i - first), str_slice(text, layout.rows[i].start, layout.rows[i].end), BLACK,
+                    ATTR_DEFAULT_FG);
+    }
+    Cell *cursor = screen_cell(canvas_screen(canvas), x + layout.cursor_column, (int)(layout.cursor_row - first));
+    if (has_focus(box->view, box->element) && cursor != nullptr) {
+        if (cursor->glyph == ' ') {
+            canvas_glyph(canvas, x + layout.cursor_column, (int)(layout.cursor_row - first), GLYPH_CURSOR, BLACK,
+                         ATTR_DEFAULT_FG);
+        } else {
+            cursor->attrs |= ATTR_UNDERLINE;
+        }
+    }
+    arena_release(mark);
+}
+
+static TuiTextEdit edit_text(TextBox *box, const Event *event)
+{
+    TuiText *text = &box->text;
+    if (event->key == KEY_PASTE) {
+        return tui_text_paste(text, input_paste_text(event->raw), box->multiline) ? TUI_TEXT_TAKEN : TUI_TEXT_FULL;
+    }
+    if (is_ctrl(event, 'u')) {
+        tui_text_delete(text, tui_text_line_start(tui_text_string(text), text->cursor), text->cursor);
+        return TUI_TEXT_TAKEN;
+    }
+    return tui_text_key(text, event);
+}
+
+// edit applies a key that edits box and returns whether it was one.
+static bool edit(TextBox *box, const Event *event)
+{
+    TuiTextEdit edited = edit_text(box, event);
+    if (edited == TUI_TEXT_FULL) {
+        show_notice(box->view, true, "no room for that: the text can be %zu bytes", box->text.capacity);
+    }
+    element_invalidate(box->element, WORK_PAINT);
+    return edited != TUI_TEXT_IGNORED;
+}
+
+static bool composer_event(Element self, const Event *event, void *state)
+{
+    TextBox *box = state;
+    View *view = box->view;
+    if (event->key == KEY_ENTER) {
+        start_send(view);
+        return true;
+    }
+    if (event->key == KEY_ESCAPE) {
+        focus(view->chat_list);
+        return true;
+    }
+    if (event->key == KEY_UP || event->key == KEY_DOWN) {
+        element_invalidate(self, WORK_PAINT);
+        return tui_text_move_row(&box->text, view->scratch, text_columns(box, element_bounds(self).width - 2),
+                                 event->key == KEY_UP ? -1 : 1);
+    }
+    return edit(box, event);
+}
+
+// ---- searching ----
+
+static void open_search(TextBox *box)
+{
+    element_set_hidden(box->element, false);
+    focus(box->element);
+}
+
+static void close_search(TextBox *box, Element pane)
+{
+    focus(pane);
+    element_set_hidden(box->element, true);
+}
+
+static void clear_chat_filter(View *view)
+{
+    tui_text_clear(&view->chat_filter.text);
+    filter_chats(view);
+}
+
+static void mark_matches(View *view)
+{
+    tui_log_search(view->log_view, tui_text_string(&view->message_search.text), false);
+}
+
+static void clear_message_search(View *view)
+{
+    tui_text_clear(&view->message_search.text);
+    mark_matches(view);
+}
+
+static void find_message(View *view, bool older)
+{
+    if (view->message_search.text.len > 0 && !tui_log_find(view->log_view, view->scratch, older)) {
+        show_notice(view, false, older ? "No older match" : "No newer match");
+    }
+}
+
+// is_done is whether event leaves a search with what it found: Enter, or a Tab.
+static bool is_done(const Event *event)
+{
+    return event->key == KEY_ENTER || event->key == KEY_TAB || event->key == KEY_BACKTAB;
+}
+
+static bool chat_filter_event(Element self, const Event *event, void *state)
+{
+    TextBox *box = state;
+    View *view = box->view;
+    if (event->key == KEY_ESCAPE) {
+        clear_chat_filter(view);
+    }
+    if (event->key == KEY_ESCAPE || is_done(event)) {
+        close_search(box, view->chat_list);
+        return true;
+    }
+    if (event->key == KEY_UP || event->key == KEY_DOWN) {
+        return tui_list_move(view->chat_list, event->key == KEY_UP ? TUI_LIST_UP : TUI_LIST_DOWN);
+    }
+    size_t before = box->text.len;
+    bool taken = edit(box, event);
+    if (box->text.len != before) {
+        filter_chats(view);
+    }
+    return taken;
+}
+
+static bool message_search_event(Element self, const Event *event, void *state)
+{
+    TextBox *box = state;
+    View *view = box->view;
+    if (event->key == KEY_ESCAPE) {
+        clear_message_search(view);
+    }
+    if (event->key == KEY_ESCAPE || is_done(event)) {
+        close_search(box, view->log_view);
+        find_message(view, true);
+        return true;
+    }
+    bool taken = edit(box, event);
+    mark_matches(view);
+    return taken;
+}
+
+// ---- keys ----
+
+static const KeyHelp CHATS_HELP[] = {
+    { "↑ ↓  j k", "Move to a chat and open it" },
+    { "g G  Home End", "First, last chat" },
+    { "PgUp PgDn", "Page; Ctrl-U Ctrl-D half a page" },
+    { "Enter", "Write a message" },
+    { "/", "Filter by name; Esc clears it" },
+    { "Tab Shift-Tab", "Next, previous pane" },
+    { "Ctrl-Z", "Suspend" },
+    { "q  Ctrl-C", "Quit" },
+};
+
+static const KeyHelp MESSAGES_HELP[] = {
+    { "↑ ↓  j k", "Scroll a line" },
+    { "g G  Home End", "Oldest, newest message" },
+    { "PgUp PgDn", "Page; Ctrl-U Ctrl-D half a page" },
+    { "Enter", "Write a message" },
+    { "/", "Search; Esc clears it" },
+    { "n N", "Next older, newer match" },
+    { "Esc  Tab", "Back to the chats, next pane" },
+    { "Ctrl-Z", "Suspend" },
+    { "q  Ctrl-C", "Quit" },
+};
+
+enum { HELP_KEYS_WIDTH = 16, HELP_WIDTH = 50 };
+
+static TuiSize measure_help(const void *state)
+{
+    const View *view = state;
+    return (TuiSize){ HELP_WIDTH, (int)view->help_shown.count };
+}
+
+static void paint_help(Canvas *canvas, const void *state)
+{
+    const View *view = state;
+    for (size_t i = 0; i < view->help_shown.count; i++) {
+        canvas_text(canvas, 1, (int)i, S(view->help_shown.keys[i].keys), BLACK, ATTR_DEFAULT_FG | ATTR_BOLD);
+        canvas_text(canvas, 1 + HELP_KEYS_WIDTH, (int)i, S(view->help_shown.keys[i].action), BLACK, ATTR_DEFAULT_FG);
+    }
+}
+
+static bool help_event(Element self, const Event *event, void *state)
+{
+    bool closes = event->key == KEY_ESCAPE || event->key == KEY_ENTER || is_char(event, 'q') || is_char(event, '?');
+    if (closes) {
+        tui_dismiss(self.owner);
+    }
+    return closes;
+}
+
+static const char DISCARD_QUESTION[] = "Quit and discard the message you wrote? [y/N]";
+
+static TuiSize measure_discard(const void *state)
+{
+    return (TuiSize){ (int)sizeof DISCARD_QUESTION + 1, 1 };
+}
+
+static void paint_discard(Canvas *canvas, const void *state)
+{
+    canvas_text(canvas, 1, 0, S(DISCARD_QUESTION), BLACK, ATTR_DEFAULT_FG);
+}
+
+static bool discard_event(Element self, const Event *event, void *state)
+{
+    View *view = state;
+    if (is_char(event, 'y') || is_char(event, 'Y')) {
+        view->ending = END_QUIT;
+        return true;
+    }
+    if (event->key == KEY_ESCAPE || event->key == KEY_ENTER || is_char(event, 'n') || is_char(event, 'N') ||
+        is_char(event, 'q')) {
+        tui_dismiss(self.owner);
+        return true;
+    }
+    return false;
+}
+
+// half_page moves the focused pane by half its height.
+static bool half_page(View *view, int direction)
+{
+    if (has_focus(view, view->log_view)) {
+        tui_log_scroll(view->log_view, direction * element_bounds(view->log_view).height / 2);
+        return true;
+    }
+    if (!has_focus(view, view->chat_list) || view->row_count == 0) {
+        return false;
+    }
+    size_t selected = tui_list_selected(view->chat_list);
+    size_t half = (size_t)element_bounds(view->chat_list).height / 2;
+    size_t last = view->row_count - 1;
+    size_t row = direction < 0 ? (selected > half ? selected - half : 0)
+                               : (last - selected > half ? selected + half : last);
+    tui_list_select(view->chat_list, row);
+    chat_moved(view->chat_list, row, view);
+    return true;
+}
+
+static bool quit(View *view)
+{
+    if (view->composer.text.len > 0) {
+        present(view->discard);
+    } else {
+        view->ending = END_QUIT;
+    }
+    return true;
+}
+
+static bool escape(View *view, bool in_messages)
+{
+    if (in_messages && view->message_search.text.len > 0) {
+        clear_message_search(view);
+    } else if (in_messages) {
+        focus(view->chat_list);
+    } else {
+        clear_chat_filter(view);
+    }
+    return true;
+}
+
+// workspace_event takes the keys the focused pane left.
+static bool workspace_event(Element self, const Event *event, void *state)
+{
+    View *view = state;
+    bool in_messages = has_focus(view, view->log_view);
+    bool in_chats = has_focus(view, view->chat_list);
+    if (event->key == KEY_PAGE_UP || event->key == KEY_PAGE_DOWN) {
+        int page = element_bounds(view->log_view).height - 3;
+        tui_log_scroll(view->log_view, event->key == KEY_PAGE_UP ? -page : page);
+        return true;
+    }
+    if (!in_messages && !in_chats) {
+        return false;
+    }
+    if (is_ctrl(event, 'u') || is_ctrl(event, 'd')) {
+        return half_page(view, is_ctrl(event, 'u') ? -1 : 1);
+    }
+    if (event->key == KEY_ESCAPE) {
+        return escape(view, in_messages);
+    }
+    if (event->key == KEY_ENTER) {
+        mark_open_read(view);
+        focus(view->composer.element);
+        return true;
+    }
+    if (is_char(event, '/')) {
+        open_search(in_messages ? &view->message_search : &view->chat_filter);
+        return true;
+    }
+    if (is_char(event, '?')) {
+        view->help_shown = in_messages ? (Help){ MESSAGES_HELP, countof(MESSAGES_HELP) }
+                                       : (Help){ CHATS_HELP, countof(CHATS_HELP) };
+        element_invalidate(view->help, WORK_LAYOUT);
+        present(view->help);
+        return true;
+    }
+    if (is_char(event, 'q')) {
+        return quit(view);
+    }
+    if (in_messages && (is_char(event, 'n') || is_char(event, 'N'))) {
+        find_message(view, is_char(event, 'n'));
+        return true;
+    }
+    return false;
+}
+
+// view_handle applies one event and returns whether it was taken. An error
+// stays until a key is pressed.
+static bool view_handle(View *view, const Event *event)
+{
+    if (view->notice_is_error && event->key != KEY_UNKNOWN) {
+        clear_notice(view);
+    }
+    if (is_ctrl(event, 'c')) {
+        view->ending = END_INTERRUPTED;
+        return true;
+    }
+    return tui_dispatch(view->ui, view->scratch, event);
+}
+
+// ---- drawing ----
+
+static void paint_notice(Canvas *canvas, const void *state)
+{
+    const View *view = state;
+    ArenaMark mark = arena_mark(view->scratch);
+    int x = view->notice_is_error ? canvas_text(canvas, 0, 0, S("error: "), RED, ATTR_BOLD) : 0;
+    canvas_text(canvas, x, 0, fit(view->scratch, view->notice_text.text, canvas_size(canvas).width - x), BLACK,
+                ATTR_DEFAULT_FG);
+    arena_release(mark);
+}
+
+static void place_panes(View *view, int width, int height)
+{
+    int left = width / 3 < CHATS_WIDTH_MAX ? width / 3 : CHATS_WIDTH_MAX;
+    int right = width - left;
+    int body = height - 1;
+    const TextBox *box = &view->composer;
+    ArenaMark mark = arena_mark(view->scratch);
+    size_t rows = tui_text_layout(view->scratch, tui_text_string(&box->text), box->text.cursor,
+                                  text_columns(box, right - 2)).count;
+    arena_release(mark);
+    int composer = 2 + (rows < COMPOSER_ROWS_MAX ? (int)rows : COMPOSER_ROWS_MAX);
+    element_set_frame(view->chat_list, (Rect){ 0, 0, left, body });
+    element_set_frame(view->log_view, (Rect){ left, 0, right, body - composer });
+    element_set_frame(box->element, (Rect){ left, body - composer, right, composer });
+    Element footer[] = { view->hints, view->notice, view->chat_filter.element, view->message_search.element };
+    for (size_t i = 0; i < countof(footer); i++) {
+        element_set_frame(footer[i], (Rect){ 1, body, width - 2, 1 });
+    }
+}
+
+// label_panes puts on the borders whose messages show, whom a message goes to,
+// and where in the chats and messages the panes are.
+static void label_panes(View *view)
+{
+    ArenaMark mark = arena_mark(view->scratch);
+    Arena *scratch = view->scratch;
+    String chats_info = S("");
+    if (view->row_count > 0) {
+        chats_info = str_format(scratch, "%zu/%zu", tui_list_selected(view->chat_list) + 1, view->row_count);
+    }
+    String messages_info = S("");
+    if (view->message_count > 0) {
+        messages_info = str_format(scratch, "%zu/%zu", message_at_bottom(view) + 1, view->message_count);
+    }
+    String title = S("Messages");
+    for (size_t i = 0; i < view->chat_count; i++) {
+        if (chat_ids_contain(view->chats[i].ids, view->chats[i].id_count, view->shown_chat)) {
+            title = view->names[i];
+        }
+    }
+    String recipient = S("Message");
+    if (view->chat_count > 0) {
+        recipient = str_concat(scratch, S("To "), view->names[view->open]);
+    }
+    int room = element_frame(view->log_view).width - 20;
+    border_label(&view->chats_info, view->chat_list, element_set_info, chats_info);
+    border_label(&view->messages_info, view->log_view, element_set_info, messages_info);
+    border_label(&view->messages_title, view->log_view, element_set_title, fit(scratch, title, room));
+    border_label(&view->composer_title, view->composer.element, element_set_title, fit(scratch, recipient, room));
+    border_label(&view->composer_info, view->composer.element, element_set_info,
+                 view->job != nullptr ? S("sending…") : S(""));
+    arena_release(mark);
+}
+
+static void arrange_footer(View *view)
+{
+    static const TuiHint CHATS_HINTS[] = {
+        { { "↑↓", 6 }, { "move", 4 } },  { { "enter", 5 }, { "write", 5 } }, { { "tab", 3 }, { "pane", 4 } },
+        { { "/", 1 }, { "filter", 6 } }, { { "q", 1 }, { "quit", 4 } },      { { "?", 1 }, { "help", 4 } },
+    };
+    static const TuiHint MESSAGES_HINTS[] = {
+        { { "↑↓", 6 }, { "scroll", 6 } }, { { "enter", 5 }, { "write", 5 } }, { { "tab", 3 }, { "pane", 4 } },
+        { { "/", 1 }, { "search", 6 } },  { { "q", 1 }, { "quit", 4 } },      { { "?", 1 }, { "help", 4 } },
+    };
+    static const TuiHint COMPOSER_HINTS[] = {
+        { { "enter", 5 }, { "send", 4 } },       { { "esc", 3 }, { "chats", 5 } }, { { "tab", 3 }, { "pane", 4 } },
+        { { "pgup", 4 }, { "scroll", 6 } },      { { "ctrl-c", 6 }, { "quit", 4 } },
+    };
+    Element focused = tui_focused(view->ui);
+    if (!element_equal(focused, view->hinted)) {
+        view->hinted = focused;
+        if (element_equal(focused, view->chat_list)) {
+            tui_hints_set(view->hints, CHATS_HINTS, countof(CHATS_HINTS));
+        } else if (element_equal(focused, view->log_view)) {
+            tui_hints_set(view->hints, MESSAGES_HINTS, countof(MESSAGES_HINTS));
+        } else if (element_equal(focused, view->composer.element)) {
+            tui_hints_set(view->hints, COMPOSER_HINTS, countof(COMPOSER_HINTS));
+        }
+    }
+    bool searching = is_shown(view->chat_filter.element) || is_shown(view->message_search.element);
+    bool noticing = view->notice_text.text.len > 0;
+    element_set_hidden(view->notice, searching || !noticing);
+    element_set_hidden(view->hints, searching || noticing);
+}
+
+static void draw_too_small(Screen *screen, int width, int height)
+{
+    char text[64];
+    snprintf(text, sizeof text, "Terminal too small: need %d×%d, have %d×%d", MIN_WIDTH, MIN_HEIGHT, width, height);
+    screen_paint_default(screen, (Rect){ 0, 0, width, height }, BLACK);
+    screen_wrapped(screen, (Rect){ 0, 0, width, height }, 0, S(text), (TextStyle){ .attrs = ATTR_DEFAULT_FG });
+}
+
+// view_draw brings screen up to date. The log view moves a place held too
+// near the oldest message only as it paints, so the labels come again after.
+static void view_draw(Screen *screen, void *context)
+{
+    View *view = context;
+    int width = screen_width(screen);
+    int height = screen_height(screen);
+    if (width < MIN_WIDTH || height < MIN_HEIGHT) {
+        draw_too_small(screen, width, height);
+        element_invalidate(tui_root(view->ui), WORK_PAINT);
+        return;
+    }
+    place_panes(view, width, height);
+    arrange_footer(view);
+    label_panes(view);
+    tui_frame(view->ui, view->scratch, screen);
+    label_panes(view);
+    tui_frame(view->ui, view->scratch, screen);
+}
+
+// ---- the tree ----
+
+static void add(Element parent, Element child)
+{
+    Error added = element_add(parent, child, nullptr);
+    assert(added == ERR_OK);
+}
+
+static Element attach(Element parent, ElementSpec spec)
+{
+    Element element = element_create(parent.owner, spec);
+    add(parent, element);
+    return element;
+}
+
+static void add_text_box(View *view, Arena *arena, Element parent, TextBox *box, ElementSpec spec, size_t capacity)
+{
+    box->view = view;
+    box->text = (TuiText){ .bytes = arena_push(arena, capacity), .capacity = capacity };
+    memset(box->text.bytes, 0, capacity);
+    spec.focusable = true;
+    spec.ops.paint = paint_text_box;
+    spec.state = box;
+    box->element = attach(parent, spec);
+}
+
+static Element add_dialog(View *view, const char *title, ElementOps ops)
+{
+    return attach(tui_root(view->ui),
+                  (ElementSpec){ .position = TUI_ABSOLUTE, .align_x = ALIGN_CENTER, .align_y = ALIGN_CENTER,
+                                 .width = tui_fit(), .height = tui_fit(), .border = BORDER_NORMAL, .title = S(title),
+                                 .opaque = true, .focusable = true, .hidden = true, .ops = ops, .state = view });
+}
+
+// view_create makes the view in arena, without a loader. It is drawn in the
+// terminal's own colours, or in none at COLOR_DEPTH_NONE.
+static View *view_create(Arena *arena, ColorDepth depth)
+{
+    View *view = arena_push(arena, sizeof *view);
+    *view = (View){
+        .scratch = arena_create(0),
+        .ui = tui_create(arena, depth == COLOR_DEPTH_NONE ? COLOR_DEPTH_NONE : COLOR_DEPTH_16),
+        .log = logbuf_create(LOG_LINES, LOG_BYTES),
+        .composer = { .prompt = " ", .multiline = true },
+        .chat_filter = { .prompt = "Filter chats: " },
+        .message_search = { .prompt = "Search messages: " },
+        .notice_until_ms = INT64_MAX,
+    };
+    Label *labels[] = { &view->chats_info, &view->messages_title, &view->messages_info, &view->composer_title,
+                        &view->composer_info, &view->notice_text };
+    for (size_t i = 0; i < countof(labels); i++) {
+        labels[i]->arena = arena_create(0);
+    }
+    Element workspace = attach(tui_root(view->ui), (ElementSpec){ .ops = { .event = workspace_event }, .state = view });
+    view->chat_list = tui_list_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL, .title = S("Chats") },
+                                      (TuiListSpec){ .paint_row = paint_chat, .changed = chat_moved, .state = view,
+                                                     .margin = LIST_MARGIN, .plain = true });
+    add(workspace, view->chat_list);
+    attach(view->chat_list, (ElementSpec){ .position = TUI_ABSOLUTE, .pass_through = true,
+                                           .ops = { .paint = paint_no_chats }, .state = view });
+    view->log_view = tui_log_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL });
+    tui_log_show(view->log_view, view->log, &view->position);
+    tui_log_set_placeholder(view->log_view, S("Loading messages…"));
+    add(workspace, view->log_view);
+    add_text_box(view, arena, workspace, &view->composer,
+                 (ElementSpec){ .border = BORDER_NORMAL, .ops = { .event = composer_event } }, DRAFT_BYTES);
+    add_text_box(view, arena, workspace, &view->chat_filter,
+                 (ElementSpec){ .hidden = true, .ops = { .event = chat_filter_event } }, FILTER_BYTES);
+    add_text_box(view, arena, workspace, &view->message_search,
+                 (ElementSpec){ .hidden = true, .ops = { .event = message_search_event } }, FILTER_BYTES);
+    view->hints = tui_hints_create(view->ui, (ElementSpec){ 0 }, nullptr, 0);
+    add(workspace, view->hints);
+    view->notice = attach(workspace, (ElementSpec){ .hidden = true, .ops = { .paint = paint_notice }, .state = view });
+    view->help = add_dialog(view, "Help", (ElementOps){ measure_help, paint_help, help_event });
+    view->discard = add_dialog(view, "Quit", (ElementOps){ measure_discard, paint_discard, discard_event });
+    return view;
+}
+
+static void view_destroy(View *view)
+{
+    logbuf_destroy(view->log);
+    Arena *arenas[] = { view->chats_info.arena,     view->messages_title.arena, view->messages_info.arena,
+                        view->composer_title.arena, view->composer_info.arena,  view->notice_text.arena,
+                        view->chats_arena,          view->messages_arena,       view->scratch };
+    for (size_t i = 0; i < countof(arenas); i++) {
+        arena_destroy(arenas[i]);
+    }
+}
+
+// ---- run ----
+
+static bool take_event(TuiSession *session, const Event *event, void *context)
+{
+    View *view = context;
+    bool taken = view_handle(view, event);
+    if (view->ending != END_NONE) {
+        tui_session_quit(session);
+    }
+    return taken;
+}
+
+// tick takes what the threads have for the view. The loader wakes the session,
+// but a send can outlive it, so that is looked at now and then.
+[[nodiscard]] static Error tick(TuiSession *session, void *context, Err *err)
+{
+    View *view = context;
+    const Loaded *loaded;
+    while ((loaded = loader_take(view->loader, 0)) != nullptr) {
+        show_loaded(view, loaded);
+    }
+    finish_send(view);
+    if (tui_now_ms(view->ui) >= view->notice_until_ms) {
+        clear_notice(view);
+    }
+    if (view->notice_until_ms != INT64_MAX) {
+        tui_session_wake_at(session, view->notice_until_ms);
+    }
+    if (view->job != nullptr) {
+        tui_session_wake_at(session, tui_now_ms(view->ui) + SEND_CHECK_MS);
+    }
+    return ERR_OK;
+}
+
+static void wake(void *context)
+{
+    tui_session_wake(context);
+}
+
+// wait_for_send waits for a send the view was left during, once the terminal
+// is back, where a Ctrl-C gives it up.
+[[nodiscard]] static Error wait_for_send(View *view, Err *err)
+{
+    SendJob *job = view->job;
+    if (job == nullptr) {
+        return ERR_OK;
+    }
+    fprintf(stderr, "imcg: finishing the message to %.*s\n", (int)job->name.len, job->name.data);
+    thread_join(&job->thread);
+    Error result = job->result;
+    if (result != ERR_OK) {
+        result = err_set(err, result, "not sent to %.*s: %s", (int)job->name.len, job->name.data, job->err.msg);
+    }
+    arena_destroy(job->arena);
+    return result;
+}
+
+Error run_tui(ChatDb *db, const Contacts *contacts, bool *interrupted, Err *err)
 {
     Arena *arena = arena_create(0);
-    Message *messages;
-    size_t count;
-    Error error = message_watch_next(watch, arena, &messages, &count, err);
-    if (error != ERR_OK || count == 0) {
+    TuiSession *session;
+    Error error = tui_session_open(arena, (TuiSessionModes){ .paste = true }, &session, err);
+    if (error != ERR_OK) {
         arena_destroy(arena);
         return error;
     }
-    const Chat *open = view->tui.chat_count > 0 ? &view->tui.chats[view->tui.selected] : nullptr;
-    int64_t *others = arena_push(arena, count * sizeof *others);
-    size_t other_count = 0;
-    for (size_t i = 0; i < count; i++) {
-        bool in_open = open != nullptr && chat_ids_contain(open->ids, open->id_count, messages[i].chat_id);
-        if (!in_open && !messages[i].from_me) {
-            others[other_count++] = messages[i].chat_id;
-        }
-    }
-    error = load_chats(view, others, other_count, err);
+    View *view = view_create(arena, tui_session_depth(session));
+    error = loader_start(db, contacts, wake, session, &view->loader, err);
     if (error == ERR_OK) {
-        error = load_messages(view, err);
+        error = tui_session_run(session, view->ui,
+                                (TuiSessionLoop){ .event = take_event, .tick = tick, .draw = view_draw, .context = view },
+                                err);
+        loader_stop(view->loader);
     }
+    tui_session_close(session);
+    Err unsent;
+    Error sent = wait_for_send(view, &unsent);
+    if (error == ERR_OK && sent != ERR_OK) {
+        error = err_set(err, sent, "%s", unsent.msg);
+    }
+    *interrupted = view->ending != END_QUIT;
+    view_destroy(view);
     arena_destroy(arena);
-    return error;
-}
-
-[[nodiscard]] static Error run_view(View *view, Screen *screen, Err *err)
-{
-    MessageWatch watch;
-    Error error = message_watch_open(view->db, nullptr, 0, (MessageFilter){ 0 }, 0, &watch, err);
-    if (error != ERR_OK) {
-        return error;
-    }
-    Arena *frame = arena_create(0);
-    for (;;) {
-        arena_reset(frame);
-        tui_draw(&view->tui, screen, frame);
-        StringBuilder out = str_builder_create(frame, 1 << 16);
-        screen_render(screen, &out);
-        error = terminal_write(view->terminal, str_builder_finish(&out), err);
-        if (error != ERR_OK) {
-            break;
-        }
-        TerminalReady ready = terminal_wait(view->terminal, POLL_MS);
-        if (ready.resized) {
-            TerminalSize size = terminal_size(view->terminal);
-            screen_resize(screen, size.columns, size.rows);
-        }
-        if (ready.input) {
-            TuiAction action = read_events(view);
-            if (action == TUI_QUIT) {
-                break;
-            }
-            if (action == TUI_OPEN_CHAT) {
-                view->tui.unread[view->tui.selected] = false;
-            }
-            if (action == TUI_OPEN_CHAT && (error = load_messages(view, err)) != ERR_OK) {
-                break;
-            }
-        }
-        finish_send(view);
-        if ((error = follow(view, &watch, err)) != ERR_OK) {
-            break;
-        }
-    }
-    arena_destroy(frame);
-    return error;
-}
-
-Error tui_run(ChatDb *db, const Contacts *contacts, Err *err)
-{
-    View view = { .db = db, .contacts = contacts, .messages_arena = arena_create(0) };
-    Error error = load_chats(&view, NULL, 0, err);
-    if (error == ERR_OK) {
-        error = load_messages(&view, err);
-    }
-    if (error == ERR_OK) {
-        error = terminal_open(&view.terminal, err);
-    }
-    if (error == ERR_OK) {
-        Screen *screen = screen_create(COLOR_DEPTH_TRUE);
-        TerminalSize size = terminal_size(view.terminal);
-        screen_resize(screen, size.columns, size.rows);
-        error = terminal_write(view.terminal, S(SCREEN_SETUP), err);
-        if (error == ERR_OK) {
-            error = run_view(&view, screen, err);
-        }
-        (void)terminal_write(view.terminal, S(SCREEN_RESTORE), nullptr);
-        screen_destroy(screen);
-        if (view.job != NULL) {
-            thread_join(&view.job->thread);
-            arena_destroy(view.job->arena);
-        }
-        terminal_close(view.terminal);
-    }
-    if (view.chats_arena != NULL) {
-        arena_destroy(view.chats_arena);
-    }
-    arena_destroy(view.messages_arena);
     return error;
 }

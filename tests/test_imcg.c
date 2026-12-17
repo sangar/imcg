@@ -12,6 +12,7 @@
 #include "../src/send.c"
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
+#include "../src/loader.c"
 #include "../src/tui.c"
 
 typedef struct Checks {
@@ -616,110 +617,302 @@ static void contact_names_are_found(Checks *checks, Arena *arena)
           "a missing address book gives no names");
 }
 
-static Event key(Key k)
+// Shown is the full-screen view of a fixture on a screen, read by its loader.
+typedef struct Shown {
+    Arena *arena;
+    ChatDbFixture *writer;
+    ChatDb *db;
+    View *view;
+    Screen *screen;
+} Shown;
+
+static void ignore_ready(void *context)
 {
-    return (Event){ .key = k };
 }
 
-static Event typed(uint32_t codepoint)
+// load shows the next count things the loader reads, and returns whether they came.
+static bool load(Shown *shown, int count)
 {
-    return (Event){ .key = KEY_CHAR, .codepoint = codepoint };
-}
-
-// screen_row is the glyphs of row y as UTF-8, wide glyphs' right halves left out.
-static String screen_row(Screen *screen, Arena *arena, int y)
-{
-    StringBuilder row = str_builder_create(arena, 256);
-    for (int x = 0; x < screen_width(screen); x++) {
-        uint32_t glyph = screen_cell(screen, x, y)->glyph;
-        if (glyph != 0) {
-            char bytes[UTF8_MAX_BYTES];
-            str_builder_append(&row, (String){ bytes, utf8_encode(glyph, bytes) });
+    for (int i = 0; i < count; i++) {
+        const Loaded *loaded = loader_take(shown->view->loader, 5000);
+        if (loaded == nullptr) {
+            return false;
         }
+        show_loaded(shown->view, loaded);
     }
-    return str_builder_finish(&row);
+    return true;
 }
 
-static void tui_keys_are_handled(Checks *checks, Arena *arena)
+static void draw(Shown *shown, int width, int height)
 {
-    Chat chats[] = { { .id = 1, .name = S("Ola") }, { .id = 2, .name = S("Hiking") } };
-    bool unread[] = { false, true };
-    Tui tui = { .chats = chats, .unread = unread, .chat_count = 2 };
-    check(checks, tui_handle(&tui, key(KEY_UP)) == TUI_NONE && tui.selected == 0, "up on the first chat stays");
-    check(checks, tui_handle(&tui, key(KEY_DOWN)) == TUI_OPEN_CHAT && tui.selected == 1, "down opens the next chat");
-    check(checks, tui_handle(&tui, key(KEY_DOWN)) == TUI_NONE && tui.selected == 1, "down on the last chat stays");
-    check(checks, tui_handle(&tui, key(KEY_ENTER)) == TUI_NONE, "enter with nothing typed sends nothing");
+    if (width != screen_width(shown->screen) || height != screen_height(shown->screen)) {
+        screen_resize(shown->screen, width, height);
+    }
+    view_draw(shown->screen, shown->view);
+}
 
-    tui_handle(&tui, typed('H'));
-    tui_handle(&tui, typed(0xE6));
-    tui_handle(&tui, typed('!'));
-    tui_handle(&tui, key(KEY_BACKSPACE));
-    check(checks, str_equal((String){ tui.input, tui.input_len }, S("Hæ")), "typing and backspace edit the input by character");
-    check(checks, tui_handle(&tui, key(KEY_ENTER)) == TUI_SEND, "enter sends the input");
-    check(checks, tui_handle(&tui, key(KEY_ESCAPE)) == TUI_QUIT, "escape quits");
-    check(checks, tui_handle(&tui, (Event){ .key = KEY_CHAR, .codepoint = 'c', .ctrl = true }) == TUI_QUIT, "ctrl-c quits");
+// open_shown shows the fixture's chats and the first one's messages at 80x24.
+static bool open_shown(Shown *shown, Arena *arena, const char *path)
+{
+    *shown = (Shown){ .arena = arena, .writer = open_fixture(arena, path), .screen = screen_create(COLOR_DEPTH_16) };
+    shown->view = view_create(arena, COLOR_DEPTH_16);
+    const Contacts *contacts = contacts_load(arena, S("out/no-addressbook"));
+    bool opened = chatdb_open(arena, S(path), &shown->db, nullptr) == ERR_OK &&
+                  loader_start(shown->db, contacts, ignore_ready, nullptr, &shown->view->loader, nullptr) == ERR_OK &&
+                  load(shown, 2);
+    draw(shown, 80, 24);
+    return opened;
+}
+
+static void close_shown(Shown *shown)
+{
+    loader_stop(shown->view->loader);
+    chatdb_close(shown->db);
+    chatdb_fixture_close(shown->writer);
+    view_destroy(shown->view);
+    screen_destroy(shown->screen);
+}
+
+// press gives the view what a terminal sends for keys, and draws.
+static void press(Shown *shown, const char *keys)
+{
+    String bytes = S(keys);
+    while (bytes.len > 0) {
+        Event event;
+        size_t used;
+        input_decode(bytes, true, &event, &used);
+        bytes = str_slice(bytes, used, bytes.len);
+        view_handle(shown->view, &event);
+    }
+    view_draw(shown->screen, shown->view);
+}
+
+// picture is the screen's characters, each row ended by a newline without the
+// spaces before it.
+static String picture(Shown *shown)
+{
+    StringBuilder out = str_builder_create(shown->arena, 4096);
+    for (int y = 0; y < screen_height(shown->screen); y++) {
+        StringBuilder row = str_builder_create(shown->arena, 256);
+        for (int x = 0; x < screen_width(shown->screen); x++) {
+            char bytes[UTF8_MAX_BYTES];
+            str_builder_append(&row, screen_cell_text(shown->screen, screen_cell(shown->screen, x, y), bytes));
+        }
+        String line = str_builder_finish(&row);
+        while (line.len > 0 && line.data[line.len - 1] == ' ') {
+            line.len--;
+        }
+        str_builder_append(&out, line);
+        str_builder_append_char(&out, '\n');
+    }
+    return str_builder_finish(&out);
+}
+
+static bool shows(Shown *shown, const char *text)
+{
+    return str_contains(picture(shown), S(text));
+}
+
+static bool is_draft(const Shown *shown, const char *text)
+{
+    return str_equal(tui_text_string(&shown->view->composer.text), S(text));
+}
+
+static const char WIDE_PICTURE[] =
+    "┏┫ Chats ┣━━━━━━━┫ 1/2 ┣━┓┌┤ +4700000001 ├─────────────────────────────┤ 2/2 ├─┐\n"
+    "┃>• +4700000001          ┃│                                                    │\n"
+    "┃   Hiking               ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│                                                    │\n"
+    "┃                        ┃│ • 00:01 +4700000001 Hi [❤️ +4700000001]            │\n"
+    "┃                        ┃│   00:03 me Blåbærsyltetøy på Ærø read              │\n"
+    "┃                        ┃└────────────────────────────────────────────────────┘\n"
+    "┃                        ┃┌┤ To +4700000001 ├──────────────────────────────────┐\n"
+    "┃                        ┃│                                                    │\n"
+    "┗━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────────────────┘\n"
+    " ↑↓ move  enter write  tab pane  / filter  q quit  ? help\n";
+
+static const char SMALL_PICTURE[] =
+    "┌┤ Chats ├─┤ 1/2 ├─┐┌┤ +4700000001 ├───────────────┤ 2/2 ├─┐\n"
+    "│>  +4700000001    ││                                      │\n"
+    "│   Hiking         ││                                      │\n"
+    "│                  ││                                      │\n"
+    "│                  ││                                      │\n"
+    "│                  ││ • 00:01 +4700000001 Hi [❤️ +47000000 │\n"
+    "│                  ││ 01]                                  │\n"
+    "│                  ││   00:03 me Blåbærsyltetøy på Ærø rea │\n"
+    "│                  ││ d                                    │\n"
+    "│                  │└──────────────────────────────────────┘\n"
+    "│                  │┏┫ To +4700000001 ┣━━━━━━━━━━━━━━━━━━━━┓\n"
+    "│                  │┃ Hei på                               ┃\n"
+    "│                  │┃ deg█                                 ┃\n"
+    "└──────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛\n"
+    " enter send  esc chats  tab pane  pgup scroll  ctrl-c quit\n";
+
+static void tui_says_it_is_loading(Checks *checks, Arena *arena)
+{
+    Shown shown = { .arena = arena, .view = view_create(arena, COLOR_DEPTH_NONE), .screen = screen_create(COLOR_DEPTH_NONE) };
+    draw(&shown, 80, 24);
+    check(checks, shows(&shown, "┃ Loading chats…") && shows(&shown, " Loading messages…"),
+          "the view says what it is loading until it has come");
+    view_destroy(shown.view);
+    screen_destroy(shown.screen);
 }
 
 static void tui_is_drawn(Checks *checks, Arena *arena)
 {
-    Chat chats[] = { { .id = 1, .name = S("Ola") }, { .id = 2, .name = S("Hiking") } };
-    bool unread[] = { false, true };
-    Message messages[] = {
-        { .sent_ms = 0, .sender = S("+4700000001"), .sender_name = S("Ola"), .text = S("Hei 👋") },
-        { .sent_ms = 60000, .from_me = true, .text = S("Hallo") },
-    };
-    Tui tui = { .chats = chats, .unread = unread, .chat_count = 2, .messages = messages, .message_count = 2 };
-    memcpy(tui.input, "Ok", 2);
-    tui.input_len = 2;
-    Screen *screen = screen_create(COLOR_DEPTH_TRUE);
-    screen_resize(screen, 60, 10);
-    tui_draw(&tui, screen, arena);
-    check(checks, str_contains(screen_row(screen, arena, 0), S("  Ola")) && str_contains(screen_row(screen, arena, 0), S("│ Ola")),
-          "the chats are listed and the open one is named at the top");
-    check(checks, str_starts_with(screen_row(screen, arena, 1), S("• Hiking")), "an unread chat is marked");
-    check(checks, str_contains(screen_row(screen, arena, 6), S(" Ola Hei 👋")), "a message shows its sender and text");
-    check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo")), "the newest message is at the bottom");
-    check(checks, str_contains(screen_row(screen, arena, 6), S("│ • ")) && str_contains(screen_row(screen, arena, 7), S("│   ")),
-          "a received message not yet read is marked, and mine is not");
-    check(checks, str_contains(screen_row(screen, arena, 9), S("> Ok█")), "the input is on the last row");
-
-    messages[1].read = true;
-    tui_draw(&tui, screen, arena);
-    check(checks, str_contains(screen_row(screen, arena, 7), S(" me Hallo read")), "my newest message says it was read");
-
-    tui.scroll = 1;
-    tui_draw(&tui, screen, arena);
-    check(checks, str_contains(screen_row(screen, arena, 7), S(" Ola Hei 👋")), "scrolling moves the messages down");
-
-    chats[0].name = S("O\x1b[31mla");
-    messages[1].text = S("\x1b[2Jred");
-    tui.scroll = 0;
-    tui_draw(&tui, screen, arena);
-    check(checks,
-          str_contains(screen_row(screen, arena, 0), S("│ O^[[31mla")) &&
-              str_contains(screen_row(screen, arena, 7), S(" me ^[[2Jred")),
-          "control characters in names and messages are shown, not acted on");
-    screen_destroy(screen);
+    Shown shown;
+    check(checks, open_shown(&shown, arena, "out/tui_drawn.db"), "the loader reads the chats and the first one's messages");
+    check(checks, str_equal(picture(&shown), S(WIDE_PICTURE)), "the view shows chats, messages, the message box and keys");
+    press(&shown, "\r");
+    press(&shown, "\x1b[200~Hei på\ndeg\x1b[201~");
+    draw(&shown, 60, 15);
+    check(checks, str_equal(picture(&shown), S(SMALL_PICTURE)),
+          "at its smallest size the view still shows every pane, and the message box grows");
+    draw(&shown, 59, 15);
+    check(checks, shows(&shown, "Terminal too small: need 60×15, have 59×15\n"), "a smaller terminal says what is needed");
+    draw(&shown, 60, 15);
+    check(checks, str_equal(picture(&shown), S(SMALL_PICTURE)), "the view comes back when there is room again");
+    close_shown(&shown);
 }
 
-static void tui_marks_unread_chats(Checks *checks, Arena *arena)
+static void tui_moves_through_chats(Checks *checks, Arena *arena)
 {
-    ChatDbFixture *writer = open_fixture(arena, "out/tui_unread.db");
-    View view = { .contacts = contacts_load(arena, S("out/no-addressbook")) };
-    bool opened = chatdb_open(arena, S("out/tui_unread.db"), &view.db, nullptr) == ERR_OK;
-    Tui *tui = &view.tui;
-    bool loaded = opened && load_chats(&view, NULL, 0, nullptr) == ERR_OK && tui->chat_count == 2;
-    check(checks, loaded && tui->unread[0] && !tui->unread[1], "a chat with unread messages in chat.db is marked");
-    if (loaded) {
-        tui->unread[0] = false;
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_chats.db");
+    press(&shown, "k");
+    check(checks, shows(&shown, "┫ 1/2 ┣"), "up on the first chat stays");
+    press(&shown, "j");
+    check(checks, load(&shown, 1) && shown.view->shown_chat == 2, "down loads the next chat's messages");
+    press(&shown, "j");
+    check(checks, shows(&shown, "┫ 2/2 ┣") && shows(&shown, "┤ Hiking ├") && shows(&shown, "┤ To Hiking ├"),
+          "down on the last chat stays, and the panes name it");
+    press(&shown, "g");
+    check(checks, load(&shown, 1) && !shown.view->unread[0], "moving to a chat clears its unread mark");
+
+    press(&shown, "/HIK");
+    check(checks, load(&shown, 1) && shows(&shown, "┤ 1/1 ├") && shows(&shown, " Filter chats: HIK█"),
+          "a filter keeps the chats whose names hold it, whatever the case");
+    press(&shown, "x");
+    check(checks, shows(&shown, "No chats match “HIKx”."), "a filter nothing matches says so");
+    press(&shown, "\x1b");
+    check(checks, shows(&shown, "┫ 2/2 ┣") && shows(&shown, "? help"), "escape clears the filter and keeps the chat");
+
+    press(&shown, "?");
+    check(checks, shows(&shown, "┫ Help ┣") && shows(&shown, "Filter by name"), "? shows the pane's keys");
+    press(&shown, "q");
+    check(checks, !shows(&shown, "┫ Help ┣") && shown.view->ending == END_NONE, "q in the help closes the help");
+    press(&shown, "q");
+    check(checks, shown.view->ending == END_QUIT, "q in the chats quits");
+    close_shown(&shown);
+}
+
+static void tui_takes_a_message(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_message.db");
+    press(&shown, "\r \r");
+    check(checks, shown.view->job == nullptr && is_draft(&shown, " "), "enter sends nothing blank");
+    press(&shown, "\x15Hæ der!\x7f\x17q");
+    check(checks, is_draft(&shown, "Hæ q") && shown.view->ending == END_NONE, "q is typed, and readline's keys edit");
+    press(&shown, "\x01> \x05\x1b[200~a\r\nb\x1b[201~");
+    check(checks, shown.view->job == nullptr && is_draft(&shown, "> Hæ qa\nb"), "a pasted newline does not send");
+
+    press(&shown, "\x1b");
+    press(&shown, "q");
+    check(checks, shown.view->ending == END_NONE && shows(&shown, "Quit and discard the message you wrote? [y/N]"),
+          "quitting with a message written asks first");
+    press(&shown, "\r");
+    check(checks, shown.view->ending == END_NONE && is_draft(&shown, "> Hæ qa\nb"), "enter at the question stays");
+    press(&shown, "q");
+    press(&shown, "y");
+    check(checks, shown.view->ending == END_QUIT, "y quits");
+    press(&shown, "\x03");
+    check(checks, shown.view->ending == END_INTERRUPTED, "ctrl-c quits at once");
+    close_shown(&shown);
+}
+
+// An empty text is refused before osascript runs, so nothing is sent.
+static void tui_reports_a_failed_send(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_failed.db");
+    Arena *job_arena = arena_create(0);
+    SendJob *job = arena_push(job_arena, sizeof *job);
+    *job = (SendJob){ .arena = job_arena, .name = S("Ola"), .guid = S("iMessage;-;+4700000001") };
+    shown.view->job = job;
+    draw(&shown, 80, 24);
+    check(checks, shows(&shown, "┤ sending… ├"), "the message box says a message is being sent");
+    bool started = thread_start(&job->thread, run_send, job, nullptr) == ERR_OK;
+    for (int i = 0; i < 5000 && started && !atomic_load(&job->done); i++) {
+        clock_sleep_ms(1);
     }
-    loaded = loaded && load_chats(&view, NULL, 0, nullptr) == ERR_OK;
-    check(checks, loaded && !tui->unread[0], "a chat opened here stays unmarked, though chat.db still has it unread");
-    if (opened) {
-        chatdb_close(view.db);
+    finish_send(shown.view);
+    draw(&shown, 80, 24);
+    check(checks, shows(&shown, " error: not sent to Ola: a text is needed\n") && shown.view->job == nullptr,
+          "a failed send says why");
+    press(&shown, "k");
+    check(checks, !shows(&shown, "error:") && shows(&shown, "? help"), "the error goes at the next key");
+    close_shown(&shown);
+}
+
+static void tui_follows_new_messages(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_follow.db");
+    for (int i = 10; i < 50; i++) {
+        char text[32];
+        snprintf(text, sizeof text, "nr. %d", i);
+        chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = i, .chat = 1, .text = text, .handle = 1, .seconds = 1000 + i });
     }
-    arena_destroy(view.chats_arena);
-    chatdb_fixture_close(writer);
+    while (shown.view->message_count < 42 && load(&shown, 1)) {
+    }
+    press(&shown, "\t");
+    check(checks, shows(&shown, "nr. 49") && shows(&shown, "┫ 42/42 ┣"), "a view at the newest message follows new ones");
+
+    press(&shown, "kk");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 60, .chat = 1, .text = "\x1b[2Jred", .handle = 1, .seconds = 2000 });
+    bool loaded = load(&shown, 2);
+    press(&shown, "");
+    check(checks, loaded && !shows(&shown, "nr. 48") && shows(&shown, "nr. 47") && shows(&shown, "┫ 40/43 ┣"),
+          "a view scrolled up stays at its message");
+    press(&shown, "G");
+    check(checks, shows(&shown, "+4700000001 ^[[2Jred"), "control characters in a message are shown, not acted on");
+
+    press(&shown, "/NR. 3");
+    press(&shown, "\r");
+    check(checks, shows(&shown, "nr. 39") && !shows(&shown, "nr. 40"), "a search goes to the newest match");
+    press(&shown, "n");
+    check(checks, shows(&shown, "nr. 38") && !shows(&shown, "nr. 39"), "n goes to an older match");
+    press(&shown, "NN");
+    check(checks, shows(&shown, "No newer match"), "a search past the last match says so");
+
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 61, .chat = 2, .text = "Tur?", .handle = 2, .seconds = 3000 });
+    loaded = load(&shown, 2);
+    press(&shown, "");
+    check(checks, loaded && shows(&shown, "│ • Hiking") && shows(&shown, "│>• +4700000001") && shows(&shown, "┤ 2/2 ├"),
+          "a message in another chat marks it and moves it up, and the open chat stays selected");
+    close_shown(&shown);
+}
+
+static void tui_text_is_fitted(Checks *checks, Arena *arena)
+{
+    check(checks, str_equal(one_line(arena, S("O\x1b[31mla\nog\tA\xcc\x8ase")), S("O^[[31mla og Åse")),
+          "a name is on one line, its control characters shown");
+    check(checks, str_equal(fit(arena, S("Blåbær"), 6), S("Blåbær")) && str_equal(fit(arena, S("Blåbær"), 5), S("Blåb…")),
+          "a name too long ends in an ellipsis");
 }
 
 static void output_is_formatted(Checks *checks, Arena *arena)
@@ -847,6 +1040,8 @@ int main(void)
 {
     Arena *arena = arena_create(0);
     Checks checks = { 0 };
+    // The view shows local times.
+    check(&checks, env_set(S("TZ"), S("UTC"), nullptr) == ERR_OK, "the time zone is set");
     bodies_are_decoded(&checks, arena);
     bad_blobs_are_rejected(&checks, arena);
     chats_are_listed(&checks, arena);
@@ -860,9 +1055,13 @@ int main(void)
     imsg_command_lines_are_parsed(&checks);
     contact_names_are_found(&checks, arena);
     contact_names_are_weighed(&checks, arena);
-    tui_keys_are_handled(&checks, arena);
+    tui_says_it_is_loading(&checks, arena);
     tui_is_drawn(&checks, arena);
-    tui_marks_unread_chats(&checks, arena);
+    tui_moves_through_chats(&checks, arena);
+    tui_takes_a_message(&checks, arena);
+    tui_reports_a_failed_send(&checks, arena);
+    tui_follows_new_messages(&checks, arena);
+    tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);
     printf("%zu checks, %zu failed\n", checks.run, checks.failed);

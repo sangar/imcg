@@ -17,6 +17,22 @@ imcg send --chat-id 42 --file ~/Desktop/photo.jpg
 
 imcg's older forms still work: `imcg history 42` and `imcg send <to> [<text>] [--file <path>]`.
 
+## Full-screen view
+
+`imcg` without arguments shows the chats, the open chat's messages and a box to write in. It needs a terminal of at least 60×15; without one it exits 2, and `chats`, `history`, `watch` and `send` do the same from a script. `?` lists the keys of the focused pane.
+
+| Key | Action |
+|---|---|
+| `↑` `↓` or `j` `k`, `g` `G`, `PgUp` `PgDn`, `Ctrl-U` `Ctrl-D` | Move through the chats, or scroll the messages |
+| `Tab` `Shift-Tab` | Next, previous pane |
+| `Enter` | Write a message; in the box, send it |
+| `/` | Filter the chats, or search the messages, then `n` `N` for older and newer matches |
+| `Esc` | Clear the filter or search, or go back to the chats |
+| `q` | Quit; asks first when a message is written but not sent |
+| `Ctrl-C` `Ctrl-Z` | Quit at once with exit code 130; suspend |
+
+It is drawn in the terminal's own colours, or with `NO_COLOR` in none. A message still being sent when you quit is finished first, after the terminal is back.
+
 ## Sent files
 
 `imcg send <to> --file <path>` copies the file to `~/Library/Messages/Attachments/imcg/` first, since Messages sends a file it cannot read as a generic file without its contents. The copies are never removed, so that directory grows with every file sent; delete old ones by hand.
@@ -42,4 +58,4 @@ Level:      Modern C Level 2
 Targets:    macos-aarch64 only; Messages.app and chat.db exist only on macOS.
 ```
 
-Dependencies are pinned in `deps.lock` and fetched by the build.
+Dependencies are pinned in `deps.lock` and fetched by the build: [libtui](https://github.com/sangar/libtui), which pins the [libmc](https://github.com/sangar/libmc) it is built on, and SQLite.

@@ -2,9 +2,10 @@
 //     cc tools/build.c -o nob
 // Afterwards ./nob rebuilds itself when this file changes. ./nob --help lists the commands.
 //
-// Every build fetches what deps.lock pins into deps/ when it does not match. It
-// builds libmc there with its own build program, compiles SQLite's
-// amalgamation, and then imcg, whose code is one translation unit.
+// Every build fetches what deps.lock pins into deps/ when it does not match,
+// and the libmc libtui's own deps.lock pins into deps/libtui/deps/. It builds
+// libmc there with its own build program, compiles libtui's sources against it
+// and SQLite's amalgamation, and then imcg, whose code is one translation unit.
 //
 // stderr gets the steps and a summary, stdout only what hash prints. Exit codes:
 // 0 success, 1 a failed step, 2 a usage error, 130 after Ctrl-C.
@@ -29,7 +30,7 @@
 
 extern char **environ;
 
-enum { MAX_ARGS = 256, PATH_MAX_LEN = 1024, FINGERPRINT_LEN = 8192, LOCK_HASH_LEN = 72 };
+enum { MAX_ARGS = 256, MAX_FILES = 128, PATH_MAX_LEN = 1024, FINGERPRINT_LEN = 8192, LOCK_HASH_LEN = 72 };
 
 static const char USAGE[] = "usage: ./nob [command] [--verbose] [--no-color]\n";
 static const char HELP[] = "\n"
@@ -62,6 +63,11 @@ typedef struct {
     size_t count;
 } Command;
 
+typedef struct {
+    char items[MAX_FILES][PATH_MAX_LEN];
+    size_t count;
+} FileList;
+
 static const char *const WARNING_FLAGS[] = {
     "-std=c23", "-Wall", "-Wextra", "-Werror", "-Wconversion", "-Wshadow", "-Wvla",
     "-Wstrict-prototypes", "-Wimplicit-fallthrough", "-Wno-unused-parameter",
@@ -72,7 +78,8 @@ static const char *const DEBUG_FLAGS[] = { "-g", "-O0", "-fsanitize=address,unde
 static const char *const RELEASE_FLAGS[] = { "-g", "-O2" };
 // SQLite's header is a system header to the project, so its warnings do not
 // fail the build.
-static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libmc/include", "-isystem", "deps/sqlite" };
+static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libtui/include", "-Ideps/libtui/deps/libmc/include",
+                                             "-isystem", "deps/sqlite" };
 // Each SQLite connection is used by one thread at a time, so it needs no
 // mutexes of its own.
 static const char *const SQLITE_FLAGS[] = {
@@ -80,7 +87,7 @@ static const char *const SQLITE_FLAGS[] = {
     "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED",
 };
 static const char *const FRAMEWORKS[] = { "CoreServices", "SystemConfiguration", "CoreFoundation" };
-static const char *const LIBMC_DIR = "deps/libmc";
+static const char *const LIBMC_DIR = "deps/libtui/deps/libmc";
 static const char *const PROGRAM = "imcg";
 static const char *const TESTS = "out/test_imcg";
 
@@ -89,6 +96,7 @@ typedef struct {
     char out_dir[PATH_MAX_LEN];
     char obj_dir[PATH_MAX_LEN];
     char libmc[PATH_MAX_LEN];
+    char libtui[PATH_MAX_LEN];
     char sqlite[PATH_MAX_LEN];
     char install_dir[PATH_MAX_LEN];
     char installed[PATH_MAX_LEN];
@@ -128,6 +136,8 @@ struct Report {
     size_t current;
     size_t skipped;
     double step_started;
+    size_t progress; // of total, when the step counts what it does
+    size_t total;
     char note[NOTE_LEN]; // what the step found, shown after its time
 };
 
@@ -266,7 +276,11 @@ static void draw_running(const Report *report)
 {
     const Step *step = &report->steps[report->current];
     char value[VALUE_LEN];
-    snprintf(value, sizeof value, "%.1fs", step_seconds(report));
+    if (report->total > 0) {
+        snprintf(value, sizeof value, "%zu/%zu", report->progress, report->total);
+    } else {
+        snprintf(value, sizeof value, "%.1fs", step_seconds(report));
+    }
     if (report->live) {
         fputs("\r\x1b[2K", stderr);
         print_step(report, step, STATE_RUNNING, value);
@@ -399,6 +413,8 @@ static void run_steps(Report *report)
     for (report->current = 0; report->current < report->step_count; report->current++) {
         const Step *step = &report->steps[report->current];
         report->step_started = now_seconds();
+        report->progress = 0;
+        report->total = 0;
         report->note[0] = '\0';
         draw_live(report);
         const char *skip_reason = step->run(report, step->build);
@@ -561,6 +577,37 @@ static void mkdir_p(const char *path)
         }
     }
     mkdir(buffer, 0755);
+}
+
+static void list_files(FileList *list, const char *directory, const char *extension)
+{
+    DIR *dir = opendir(directory);
+    if (dir == NULL) {
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        size_t name_len = strlen(entry->d_name);
+        size_t ext_len = strlen(extension);
+        if (name_len <= ext_len || strcmp(entry->d_name + name_len - ext_len, extension) != 0) {
+            continue;
+        }
+        if (list->count >= MAX_FILES) {
+            die("too many files in a directory; raise MAX_FILES in tools/build.c");
+        }
+        snprintf(list->items[list->count++], PATH_MAX_LEN, "%s/%s", directory, entry->d_name);
+    }
+    closedir(dir);
+}
+
+static time_t newest_of(const FileList *files)
+{
+    time_t newest = 0;
+    for (size_t i = 0; i < files->count; i++) {
+        time_t t = mtime_of(files->items[i]);
+        newest = t > newest ? t : newest;
+    }
+    return newest;
 }
 
 // ---- dependencies ----
@@ -870,9 +917,16 @@ static const char *fetch_dependency(const Report *report, const char *lock, cons
     return NULL;
 }
 
+static const char *fetch_libtui(Report *report, const Build *build)
+{
+    return fetch_dependency(report, "deps.lock", "libtui", "deps");
+}
+
+// fetch_libmc fetches the libmc libtui's own deps.lock pins: a program links
+// one libmc, the one libtui is built for.
 static const char *fetch_libmc(Report *report, const Build *build)
 {
-    return fetch_dependency(report, "deps.lock", "libmc", "deps");
+    return fetch_dependency(report, "deps/libtui/deps.lock", "libmc", "deps/libtui/deps");
 }
 
 static const char *fetch_sqlite(Report *report, const Build *build)
@@ -886,6 +940,19 @@ static const char *fetch_sqlite(Report *report, const Build *build)
 static const char *host_compiler(void)
 {
     return env_set("CC") ? getenv("CC") : "cc";
+}
+
+static void object_path(char *out, const char *obj_dir, const char *source)
+{
+    char flat[PATH_MAX_LEN];
+    snprintf(flat, sizeof flat, "%s", source);
+    for (char *p = flat; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '_';
+        }
+    }
+    flat[strlen(flat) - 2] = '\0';
+    snprintf(out, PATH_MAX_LEN, "%s/%s.o", obj_dir, flat);
 }
 
 // push_compile_command pushes what shapes the output besides its input: not
@@ -1020,10 +1087,44 @@ static bool compile(const Report *report, Command command, const char *source, c
     return true;
 }
 
-static const char *compile_sqlite(Report *report, const Build *build)
+static void archive(const Report *report, const FileList *objects, const char *library)
+{
+    remove(library);
+    Command command = { 0 };
+    command_push(&command, "ar");
+    command_push(&command, "rcs");
+    command_push(&command, library);
+    for (size_t i = 0; i < objects->count; i++) {
+        command_push(&command, objects->items[i]);
+    }
+    run_command(report, &command, NULL);
+}
+
+static const char *compile_libtui(Report *report, const Build *build)
 {
     mkdir_p(build->obj_dir);
     discard_stale_objects(report, build);
+    Command command = { 0 };
+    push_compile_command(&command, build);
+    FileList sources = { 0 };
+    list_files(&sources, "deps/libtui/src", ".c");
+    FileList objects = { 0 };
+    report->total = sources.count;
+    for (size_t i = 0; i < sources.count; i++) {
+        char *object = objects.items[objects.count++];
+        object_path(object, build->obj_dir, sources.items[i]);
+        compile(report, command, sources.items[i], object);
+        report->progress++;
+    }
+    if (mtime_of(build->libtui) >= newest_of(&objects)) {
+        return UP_TO_DATE;
+    }
+    archive(report, &objects, build->libtui);
+    return NULL;
+}
+
+static const char *compile_sqlite(Report *report, const Build *build)
+{
     Command command = { 0 };
     push_sqlite_command(&command, build);
     return compile(report, command, "deps/sqlite/sqlite3.c", build->sqlite) ? NULL : UP_TO_DATE;
@@ -1038,6 +1139,7 @@ static void compile_unit(const Report *report, const Build *build, const char *s
     push_diagnostics_color(report, &command);
     command_push(&command, source);
     command_push(&command, build->sqlite);
+    command_push(&command, build->libtui);
     command_push(&command, build->libmc);
     command_push(&command, "-lpthread");
     command_push(&command, "-lm");
@@ -1154,6 +1256,7 @@ static void configure(Build *build, bool release)
     snprintf(build->out_dir, sizeof build->out_dir, "out/%s", flavor);
     snprintf(build->obj_dir, sizeof build->obj_dir, "out/%s/obj", flavor);
     snprintf(build->libmc, sizeof build->libmc, "%s/out/%s/libmc.a", LIBMC_DIR, flavor);
+    snprintf(build->libtui, sizeof build->libtui, "out/%s/libtui.a", flavor);
     snprintf(build->sqlite, sizeof build->sqlite, "out/%s/obj/sqlite3.o", flavor);
 }
 
@@ -1174,6 +1277,7 @@ static void locate_install(const Report *report, Build *build)
 
 static void plan_fetch(Report *report)
 {
+    add_step(report, NULL, fetch_libtui, "Fetch libtui");
     add_step(report, NULL, fetch_libmc, "Fetch libmc");
     add_step(report, NULL, fetch_sqlite, "Fetch sqlite");
 }
@@ -1182,6 +1286,7 @@ static void plan_libraries(Report *report, const Build *build)
 {
     const char *flavor = build->release ? "" : " with sanitizers";
     add_step(report, build, build_libmc, "Build libmc%s", flavor);
+    add_step(report, build, compile_libtui, "Compile libtui%s", flavor);
     add_step(report, build, compile_sqlite, "Compile sqlite%s", flavor);
 }
 

@@ -237,6 +237,11 @@ void chatdb_close(ChatDb *db)
     sqlite3_close(db->handle);
 }
 
+void chatdb_interrupt(ChatDb *db)
+{
+    sqlite3_interrupt(db->handle);
+}
+
 Error chatdb_chats(ChatDb *db, Arena *arena, size_t limit, Chat **chats, size_t *count, Err *err)
 {
     sqlite3_stmt *statement;
