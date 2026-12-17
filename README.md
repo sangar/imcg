@@ -28,7 +28,10 @@ cc tools/build.c -o nob
 ./nob          # ./imcg
 ./nob ci       # checks, tests and the release build
 ./nob install  # to ~/.local/bin, or $PREFIX/bin
+./nob --help   # every command and flag
 ```
+
+The steps go to stderr, as a live list in a terminal and a line each otherwise; `--verbose` shows the commands. It exits 1 when a step fails, 2 for a wrong command line and 130 after Ctrl-C.
 
 ## Profile
 
