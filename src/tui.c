@@ -101,7 +101,7 @@ static int chat_column_width(int width)
     return third < CHAT_COLUMN_MAX ? third : CHAT_COLUMN_MAX;
 }
 
-static void draw_chats(const Tui *tui, Screen *screen, Rect area)
+static void draw_chats(const Tui *tui, Screen *screen, Rect area, Arena *arena)
 {
     size_t first = tui->selected >= (size_t)area.height ? tui->selected - (size_t)area.height + 1 : 0;
     for (int row = 0; row < area.height && first + (size_t)row < tui->chat_count; row++) {
@@ -111,7 +111,7 @@ static void draw_chats(const Tui *tui, Screen *screen, Rect area)
             screen_paint(screen, line, SELECTED);
         }
         screen_text(screen, area.x, line.y, 2, tui->unread[i] ? S("• ") : S("  "), ACCENT, ATTR_BOLD);
-        screen_text(screen, area.x + 2, line.y, area.width - 2, tui->chats[i].name, TEXT,
+        screen_text(screen, area.x + 2, line.y, area.width - 2, cli_printable(arena, tui->chats[i].name), TEXT,
                     tui->unread[i] ? ATTR_BOLD : 0);
     }
 }
@@ -127,8 +127,8 @@ static String message_line(Arena *arena, const Message *message, bool shows_read
     localtime_r(&seconds, &parts);
     strftime(time_text, sizeof time_text, "%H:%M", &parts);
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
-    String who = cli_person(&sender);
-    String body = cli_message_body(arena, message);
+    String who = cli_printable(arena, cli_person(&sender));
+    String body = cli_printable(arena, cli_message_body(arena, message));
     bool unread = !message->from_me && !message->read && message->event == EVENT_NONE;
     return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", unread ? "\x1b[1m•\x1b[0m " : "  ",
                       time_text, (int)who.len, who.data, (int)body.len, body.data,
@@ -192,14 +192,14 @@ void tui_draw(const Tui *tui, Screen *screen, Arena *arena)
     int height = screen_height(screen);
     screen_paint(screen, (Rect){ 0, 0, width, height }, BACKGROUND);
     int left = chat_column_width(width);
-    draw_chats(tui, screen, (Rect){ 0, 0, left, height });
+    draw_chats(tui, screen, (Rect){ 0, 0, left, height }, arena);
     for (int y = 0; y < height; y++) {
         screen_glyph(screen, left, y, 0x2502, DIM, 0);
     }
     int x = left + 2;
     int right = width - x;
     if (tui->chat_count > 0) {
-        screen_text(screen, x, 0, right, tui->chats[tui->selected].name, ACCENT, ATTR_BOLD);
+        screen_text(screen, x, 0, right, cli_printable(arena, tui->chats[tui->selected].name), ACCENT, ATTR_BOLD);
     }
     draw_text_right(screen, width, 0, tui->status, DIM, 0);
     draw_messages(tui, screen, (Rect){ x, 2, right, height - 4 }, arena);

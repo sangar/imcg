@@ -690,6 +690,15 @@ static void tui_is_drawn(Checks *checks, Arena *arena)
     tui.scroll = 1;
     tui_draw(&tui, screen, arena);
     check(checks, str_contains(screen_row(screen, arena, 7), S(" Ola Hei 👋")), "scrolling moves the messages down");
+
+    chats[0].name = S("O\x1b[31mla");
+    messages[1].text = S("\x1b[2Jred");
+    tui.scroll = 0;
+    tui_draw(&tui, screen, arena);
+    check(checks,
+          str_contains(screen_row(screen, arena, 0), S("│ O^[[31mla")) &&
+              str_contains(screen_row(screen, arena, 7), S(" me ^[[2Jred")),
+          "control characters in names and messages are shown, not acted on");
     screen_destroy(screen);
 }
 
