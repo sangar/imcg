@@ -65,11 +65,18 @@ bool cli_parse_time(String text, int64_t *unix_ms);
 // number is seconds.
 bool cli_parse_duration(String text, int64_t *ms);
 
+// cli_printable shows the control characters in text instead of leaving them
+// for the terminal to act on, since whoever messages you writes what chat.db
+// holds: ESC as ^[ and DEL as ^?, as cat -v does, and a C1 control as U+FFFD.
+// Newlines and tabs stay.
+String cli_printable(Arena *arena, String text);
+
 // cli_format_chat and cli_format_message give what imsg prints for a chat or
-// message, ending in a newline: text with UTC times, or with json one JSON
-// object leaving out strings that do not apply. A message's chat fields come
-// from chat. The text form of a message shows its attachments' metadata when
-// attachments, else how many it has.
+// message, ending in a newline: text with UTC times and control characters
+// shown by cli_printable, or with json one JSON object leaving out strings
+// that do not apply. A message's chat fields come from chat. The text form of
+// a message shows its attachments' metadata when attachments, else how many
+// it has.
 String cli_format_chat(Arena *arena, const Chat *chat, bool json);
 String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments);
 // cli_message_body is the text form's last column: the text with its marks,

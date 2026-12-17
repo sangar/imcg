@@ -753,6 +753,14 @@ static void output_is_formatted(Checks *checks, Arena *arena)
                     S("2023-11-14T22:13:20.000Z [sent] me@example.com: a\nb 👍\n")),
           "a sent message as text is imsg's line");
 
+    Chat hostile_chat = { .id = 3, .name = S("x\x1b]0;title\x07"), .identifier = S("chat3") };
+    Message hostile = { .sender = S("+4700000001"), .text = S("\x1b[2Jred\r\xc2\x9b\x7f") };
+    check(checks,
+          str_ends_with(cli_format_message(arena, &hostile, &hostile_chat, false, false),
+                        S(": ^[[2Jred^M�^?\n")) &&
+              str_starts_with(cli_format_chat(arena, &hostile_chat, false), S("[3] x^[]0;title^G (chat3)")),
+          "control characters in text are shown, not left for the terminal to act on");
+
     Reaction love = { .id = 12, .emoji = S("❤️"), .type = S("love"), .sender = S("+4700000001"),
                       .sender_name = S("Ola"), .sent_ms = 1700000001000 };
     Attachment photo = { .path = S("/a/photo.heic"), .filename = S("~/a/photo.heic"), .transfer_name = S("photo.heic"),

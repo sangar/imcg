@@ -479,6 +479,43 @@ static String chat_raw_name(const Chat *chat)
     return chat->named ? chat->name : chat->identifier;
 }
 
+static bool is_c1_control(String text, size_t i)
+{
+    return (unsigned char)text.data[i] == 0xC2 && i + 1 < text.len && (unsigned char)text.data[i + 1] >= 0x80 &&
+           (unsigned char)text.data[i + 1] <= 0x9F;
+}
+
+static bool is_c0_control(unsigned char byte)
+{
+    return (byte < 0x20 && byte != '\n' && byte != '\t') || byte == 0x7F;
+}
+
+String cli_printable(Arena *arena, String text)
+{
+    size_t i = 0;
+    while (i < text.len && !is_c0_control((unsigned char)text.data[i]) && !is_c1_control(text, i)) {
+        i++;
+    }
+    if (i == text.len) {
+        return text;
+    }
+    StringBuilder shown = str_builder_create(arena, text.len + 16);
+    str_builder_append(&shown, str_slice(text, 0, i));
+    for (; i < text.len; i++) {
+        unsigned char byte = (unsigned char)text.data[i];
+        if (is_c0_control(byte)) {
+            str_builder_append_char(&shown, '^');
+            str_builder_append_char(&shown, (char)(byte ^ 0x40));
+        } else if (is_c1_control(text, i)) {
+            str_builder_append(&shown, S("�"));
+            i++;
+        } else {
+            str_builder_append_char(&shown, (char)byte);
+        }
+    }
+    return str_builder_finish(&shown);
+}
+
 String cli_format_chat(Arena *arena, const Chat *chat, bool json)
 {
     StringBuilder line = str_builder_create(arena, 256);
@@ -487,7 +524,7 @@ String cli_format_chat(Arena *arena, const Chat *chat, bool json)
                                   chat->name.data, (int)chat->identifier.len, chat->identifier.data);
         append_time(&line, chat->last_message_ms);
         str_builder_append_char(&line, '\n');
-        return str_builder_finish(&line);
+        return cli_printable(arena, str_builder_finish(&line));
     }
     JsonObject object = { .builder = &line };
     json_int(&object, "id", chat->id);
@@ -626,11 +663,8 @@ static String attachment_name(const Attachment *attachment)
                                              : S("(unknown)");
 }
 
-String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments)
+static String format_message_text(Arena *arena, const Message *message, bool attachments)
 {
-    if (json) {
-        return format_message_json(arena, message, chat);
-    }
     StringBuilder line = str_builder_create(arena, 256);
     append_time(&line, message->sent_ms);
     str_builder_append(&line, message->from_me ? S(" [sent] ") : S(" [recv] "));
@@ -664,6 +698,12 @@ String cli_format_message(Arena *arena, const Message *message, const Chat *chat
                                   attachment->path.data);
     }
     return str_builder_finish(&line);
+}
+
+String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments)
+{
+    return json ? format_message_json(arena, message, chat)
+                : cli_printable(arena, format_message_text(arena, message, attachments));
 }
 
 static String event_text(Arena *arena, const Message *message)
