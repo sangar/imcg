@@ -20,6 +20,8 @@ const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int
 // frame, which pictures_find gives while it plays, and stops the one playing.
 // When that is the one at path, it only stops it. A video stops at its end.
 [[nodiscard]] Error pictures_play(Pictures *pictures, String path, int max_side, Err *err);
+// pictures_playing says whether the video in the file at path plays.
+bool pictures_playing(const Pictures *pictures, String path);
 // pictures_take takes what the thread decoded and reports whether there was
 // any, or whether a video plays.
 bool pictures_take(Pictures *pictures);

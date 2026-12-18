@@ -1118,6 +1118,14 @@ static void tui_shows_pictures(Checks *checks, Arena *arena)
     close_shown(&shown);
 }
 
+// rendered is what the terminal is sent for the screen as it now is.
+static String rendered(Shown *shown)
+{
+    StringBuilder out = str_builder_create(shown->arena, 8192);
+    screen_render(shown->screen, &out);
+    return str_builder_finish(&out);
+}
+
 static void tui_shows_videos(Checks *checks, Arena *arena)
 {
     Shown shown;
@@ -1139,17 +1147,11 @@ static void tui_shows_videos(Checks *checks, Arena *arena)
     element_invalidate(view->message_list, WORK_PAINT);
     draw(&shown, 80, 24);
     check(checks, started && image_cells(&shown) > 0, "a video shows its first frame under its message");
+    check(checks, str_contains(picture(&shown), S(" ▶ ")) && str_contains(rendered(&shown), S(",z=-1073741825,")),
+          "a video shows a play badge over its first frame, which lies under it");
     pictures_stop(view->pictures);
     view->pictures = nullptr;
     close_shown(&shown);
-}
-
-// rendered is what the terminal is sent for the screen as it now is.
-static String rendered(Shown *shown)
-{
-    StringBuilder out = str_builder_create(shown->arena, 8192);
-    screen_render(shown->screen, &out);
-    return str_builder_finish(&out);
 }
 
 // click_picture clicks the first cell of the screen that shows a picture.
@@ -1199,12 +1201,15 @@ static void tui_plays_videos(Checks *checks, Arena *arena)
     draw(&shown, 80, 24);
     bool still = !str_contains(rendered(&shown), S("\x1b_Ga=T,"));
     click_picture(&shown);
-    check(checks, still && sent_frame(&shown), "a click on a video plays it in place");
+    check(checks, still && sent_frame(&shown) && !str_contains(picture(&shown), S("▶")),
+          "a click on a video plays it in place, with no badge");
     click_picture(&shown);
     bool stopped = sent_frame(&shown);
     tui_set_time(view->ui, 2000);
     draw(&shown, 80, 24);
-    check(checks, stopped && !str_contains(rendered(&shown), S("\x1b_Ga=T,")),
+    check(checks,
+          stopped && !str_contains(rendered(&shown), S("\x1b_Ga=T,")) &&
+              str_contains(picture(&shown), S(" ▶ ")),
           "a second click stops it, and its first frame shows again");
     pictures_stop(view->pictures);
     view->pictures = nullptr;

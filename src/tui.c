@@ -46,6 +46,7 @@ static const Rgb BLACK = { 0, 0, 0 };
 static const Rgb RED = { 205, 0, 0 };
 static const Rgb CYAN = { 0, 205, 205 };
 static const Rgb WHITE = { 229, 229, 229 };
+static const Rgb BADGE = { 40, 40, 40 };
 
 // ---- state ----
 
@@ -476,10 +477,25 @@ static int picture_side(const View *view)
     return PICTURE_LINES * view->cell.height * PICTURE_SCALE;
 }
 
+// draw_play_badge draws a play button in the middle of picture, a video's
+// first frame.
+static void draw_play_badge(Screen *screen, Rect picture)
+{
+    String badge = S(" ▶ ");
+    int width = (int)unicode_width(badge);
+    if (picture.width < width) {
+        return;
+    }
+    Rect at = { picture.x + (picture.width - width) / 2, picture.y + picture.height / 2, width, 1 };
+    screen_paint(screen, at, BADGE);
+    screen_text(screen, at.x, at.y, at.width, badge, WHITE, ATTR_BOLD);
+}
+
 // lay_pictures lays out the pictures of message from line y in a row width
 // wide, draws them on canvas unless that is nullptr, and returns the lines
 // they take: PICTURE_LINES for one still being decoded, and none for one that
-// cannot be shown. places, unless nullptr, gets where each attachment shows.
+// cannot be shown. A video's first frame has a play button over it until it
+// plays. places, unless nullptr, gets where each attachment shows.
 static int lay_pictures(const View *view, const Message *message, int width, Canvas *canvas, int y, Rect *places)
 {
     if (view->pictures == nullptr || !view->pictures_shown || view->cell.width == 0 || view->cell.height == 0) {
@@ -493,20 +509,27 @@ static int lay_pictures(const View *view, const Message *message, int width, Can
         if (!is_picture(&message->attachments[i])) {
             continue;
         }
+        String path = message->attachments[i].path;
         bool loading;
         int64_t next_ms;
-        const TuiImage *image =
-            pictures_find(view->pictures, message->attachments[i].path, max_side, now_ms, &next_ms, &loading);
+        const TuiImage *image = pictures_find(view->pictures, path, max_side, now_ms, &next_ms, &loading);
         if (image == nullptr) {
             lines += loading ? PICTURE_LINES : 0;
             continue;
         }
         TuiSize cells = tui_image_cells(image->size, most, view->cell);
+        Rect place = { PICTURE_X, y + lines, cells.width, cells.height };
         if (places != nullptr) {
-            places[i] = (Rect){ PICTURE_X, y + lines, cells.width, cells.height };
+            places[i] = place;
         }
         if (canvas != nullptr) {
-            tui_image_draw(canvas_screen(canvas), (Rect){ PICTURE_X, y + lines, cells.width, cells.height }, *image);
+            bool video = is_video(&message->attachments[i]);
+            TuiImage shown = *image;
+            shown.z = video ? -1 : 0;
+            tui_image_draw(canvas_screen(canvas), place, shown);
+            if (video && !pictures_playing(view->pictures, path)) {
+                draw_play_badge(canvas_screen(canvas), place);
+            }
             if (next_ms != INT64_MAX) {
                 canvas_animate_at(canvas, next_ms);
             }

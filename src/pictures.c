@@ -208,12 +208,17 @@ static void stop_playing(Pictures *pictures)
 
 Error pictures_play(Pictures *pictures, String path, int max_side, Err *err)
 {
-    bool playing = pictures->playing != nullptr && str_equal(playing_path(pictures->playing), path);
+    bool playing = pictures_playing(pictures, path);
     stop_playing(pictures);
     if (playing) {
         return ERR_OK;
     }
     return playing_start(path, max_side, pictures->ready, pictures->context, &pictures->playing, err);
+}
+
+bool pictures_playing(const Pictures *pictures, String path)
+{
+    return pictures->playing != nullptr && str_equal(playing_path(pictures->playing), path);
 }
 
 // show_playing makes picture's image the frame for now_ms of its video, which
@@ -254,7 +259,7 @@ const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int
     }
     found->used = ++pictures->finds;
     *next_ms = show_frame(found, now_ms);
-    if (pictures->playing != nullptr && str_equal(playing_path(pictures->playing), path)) {
+    if (pictures_playing(pictures, path)) {
         show_playing(pictures, found, now_ms, next_ms);
     }
     return &found->image;
