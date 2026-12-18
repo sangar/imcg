@@ -1280,7 +1280,7 @@ Error run_tui(ChatDb *db, const Contacts *contacts, bool *interrupted, Err *err)
 {
     Arena *arena = arena_create(0);
     TuiSession *session;
-    Error error = tui_session_open(arena, (TuiSessionModes){ .paste = true }, &session, err);
+    Error error = tui_session_open(arena, (TuiSessionModes){ .mouse = true, .paste = true }, &session, err);
     if (error != ERR_OK) {
         arena_destroy(arena);
         return error;

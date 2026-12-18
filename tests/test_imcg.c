@@ -820,6 +820,20 @@ static void tui_moves_through_chats(Checks *checks, Arena *arena)
     close_shown(&shown);
 }
 
+static void tui_takes_clicks(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_clicks.db");
+    View *view = shown.view;
+    press(&shown, "\x1b[<0;6;3M");
+    check(checks, load(&shown, 1) && view->shown_chat == 2 && has_focus(view, view->chat_list), "a click on a chat opens it");
+    press(&shown, "\x1b[<0;40;22M");
+    check(checks, has_focus(view, view->composer.element), "a click in the message box writes there");
+    press(&shown, "\x1b[<0;40;5M");
+    check(checks, has_focus(view, view->message_list), "a click on the messages goes to them");
+    close_shown(&shown);
+}
+
 static void tui_takes_a_message(Checks *checks, Arena *arena)
 {
     Shown shown;
@@ -1222,6 +1236,7 @@ int main(void)
     tui_says_it_is_loading(&checks, arena);
     tui_is_drawn(&checks, arena);
     tui_moves_through_chats(&checks, arena);
+    tui_takes_clicks(&checks, arena);
     tui_takes_a_message(&checks, arena);
     tui_reports_a_failed_send(&checks, arena);
     tui_follows_new_messages(&checks, arena);
