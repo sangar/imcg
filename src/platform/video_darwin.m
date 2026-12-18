@@ -119,7 +119,7 @@ static bool copy_rgb(const Video *video, CVPixelBufferRef pixels, uint8_t *rgb)
     return true;
 }
 
-bool video_read(Video *video, uint8_t *rgb)
+bool video_read(Video *video, uint8_t *rgb, int64_t *at_ms)
 {
     @autoreleasepool {
         AVAssetReader *reader = (__bridge AVAssetReader *)video->reader;
@@ -127,6 +127,8 @@ bool video_read(Video *video, uint8_t *rgb)
         if (sample == nullptr) {
             return false;
         }
+        CMTime at = CMSampleBufferGetPresentationTimeStamp(sample);
+        *at_ms = CMTimeConvertScale(at, 1000, kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;
         CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
         bool read = pixels != nullptr && copy_rgb(video, pixels, rgb);
         CFRelease(sample);

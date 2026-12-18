@@ -1,4 +1,4 @@
 # name version url hash
-libtui 1f42feb https://github.com/sangar/libtui/archive/1f42feb18522ff486c1942c3633c204c95e338c2.tar.gz sha256:ac411062713ff059a21be91247b2728f2dd10fa59176316821463c21971ea721
+libtui 9c89dd0 https://github.com/sangar/libtui/archive/9c89dd0d14dea1195daa284910ea7aba5aa13604.tar.gz sha256:4b15e5bd67cfb523d07b20d470e54a0ac8df0e8cd24bd332cca13cd5a2642f3d
 # sqlite: the amalgamation in sqlite.org's autoconf tarball, whose SHA3-256 sqlite.org publishes; the build compiles only sqlite3.c.
 sqlite 3.54.1 https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz sha256:e993226c60677666d83315a41aec4b2e8ce8f1ec46b7c1d04ce3e817cb73c69f

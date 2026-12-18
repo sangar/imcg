@@ -16,7 +16,12 @@ typedef struct Pictures Pictures;
 // for now_ms, and next_ms when the next shows; a still's next_ms is INT64_MAX.
 const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int64_t now_ms, int64_t *next_ms,
                               bool *loading);
-// pictures_take takes what the thread decoded and reports whether there was any.
+// pictures_play plays the video in the file at path in place of its first
+// frame, which pictures_find gives while it plays, and stops the one playing.
+// When that is the one at path, it only stops it. A video stops at its end.
+[[nodiscard]] Error pictures_play(Pictures *pictures, String path, int max_side, Err *err);
+// pictures_take takes what the thread decoded and reports whether there was
+// any, or whether a video plays.
 bool pictures_take(Pictures *pictures);
 // pictures_tidy takes the pictures put away to make room off screen and frees
 // them. Call it once screen is drawn.

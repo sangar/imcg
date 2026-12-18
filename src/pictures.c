@@ -1,18 +1,19 @@
 #include "pictures.h"
 
 #include <stdatomic.h>
+#include <string.h>
 
 #include "mc/concurrency/queue.h"
 #include "mc/platform/platform.h"
 
 #include "platform/thumbnail.h"
 #include "platform/video.h"
+#include "playing.h"
 
 enum {
     PICTURES_MAX = 48,                 // under the 64 pictures a libtui screen holds
     PICTURES_BYTES = 192 * 1024 * 1024, // what the pictures kept take, put away beyond it
     ANIMATION_BYTES = 8 * 1024 * 1024,  // what one animation's frames take
-    VIDEO_FRAME_MS = 66,                // 15 frames a second
 };
 
 // Decoding is one picture asked of the thread and given back, in an arena of
@@ -34,6 +35,7 @@ typedef struct Picture {
     TuiImage image; // id 0 when it cannot be shown; data is the frame last found
     Thumbnail thumbnail;
     int64_t duration_ms; // of all its frames
+    uint8_t *played;     // the frame of its video playing
     size_t bytes;
     uint64_t used; // when it was last found
 } Picture;
@@ -50,6 +52,7 @@ struct Pictures {
     Picture put_away[PICTURES_MAX];
     size_t put_away_count;
     size_t bytes; // what the pictures kept take
+    Playing *playing;
     uint64_t finds;
     uint32_t next_id;
 };
@@ -66,7 +69,8 @@ static bool decode_poster(Arena *arena, const char *path, int max_side, Thumbnai
     }
     uint8_t **frames = arena_push(arena, sizeof *frames);
     frames[0] = arena_push(arena, (size_t)width * (size_t)height * 3);
-    bool read = video_read(video, frames[0]);
+    int64_t at_ms;
+    bool read = video_read(video, frames[0], &at_ms);
     video_close(video);
     *thumbnail = (Thumbnail){ width, height, 1, frames, arena_push(arena, sizeof(int)) };
     return read;
@@ -194,6 +198,46 @@ static int64_t show_frame(Picture *picture, int64_t now_ms)
     return next_ms;
 }
 
+static void stop_playing(Pictures *pictures)
+{
+    if (pictures->playing != nullptr) {
+        playing_stop(pictures->playing);
+        pictures->playing = nullptr;
+    }
+}
+
+Error pictures_play(Pictures *pictures, String path, int max_side, Err *err)
+{
+    bool playing = pictures->playing != nullptr && str_equal(playing_path(pictures->playing), path);
+    stop_playing(pictures);
+    if (playing) {
+        return ERR_OK;
+    }
+    return playing_start(path, max_side, pictures->ready, pictures->context, &pictures->playing, err);
+}
+
+// show_playing makes picture's image the frame for now_ms of its video, which
+// plays, and stops it once it has ended. The frame is copied into picture's
+// arena, which the screen may borrow from until picture is put away.
+static void show_playing(Pictures *pictures, Picture *picture, int64_t now_ms, int64_t *next_ms)
+{
+    if (playing_ended(pictures->playing, now_ms)) {
+        stop_playing(pictures);
+        return;
+    }
+    const VideoFrame *frame = playing_frame(pictures->playing, now_ms, next_ms);
+    TuiImage *image = &picture->image;
+    if (frame == nullptr || frame->width != image->size.width || frame->height != image->size.height) {
+        return;
+    }
+    if (picture->played == nullptr) {
+        picture->played = arena_push(picture->arena, image->data.len);
+    }
+    memcpy(picture->played, frame->rgb, image->data.len);
+    image->data.data = (const char *)picture->played;
+    image->version = frame->number + 1;
+}
+
 const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int64_t now_ms, int64_t *next_ms,
                               bool *loading)
 {
@@ -210,6 +254,9 @@ const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int
     }
     found->used = ++pictures->finds;
     *next_ms = show_frame(found, now_ms);
+    if (pictures->playing != nullptr && str_equal(playing_path(pictures->playing), path)) {
+        show_playing(pictures, found, now_ms, next_ms);
+    }
     return &found->image;
 }
 
@@ -222,7 +269,7 @@ static uint32_t next_id(Pictures *pictures)
 
 bool pictures_take(Pictures *pictures)
 {
-    bool took = false;
+    bool took = pictures->playing != nullptr;
     void *item;
     while (queue_pop_timeout(pictures->decoded, 0, &item)) {
         Decoding *decoding = item;
@@ -262,6 +309,7 @@ void pictures_tidy(Pictures *pictures, Screen *screen)
 // with it are freed with its queues.
 void pictures_stop(Pictures *pictures)
 {
+    stop_playing(pictures);
     atomic_store(&pictures->stopping, true);
     queue_close(pictures->requests);
     thread_join(&pictures->thread);

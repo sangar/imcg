@@ -14,6 +14,7 @@
 #include "../src/watch_cmd.c"
 #include "../src/loader.c"
 #include "../src/pictures.c"
+#include "../src/playing.c"
 #include "../src/tui.c"
 
 typedef struct Checks {
@@ -1007,13 +1008,15 @@ static void videos_are_read_upright(Checks *checks, Arena *arena)
     uint8_t rgb[SIDE * SIDE * 3];
     size_t frames = 0;
     bool red_first = false;
-    while (video != nullptr && width * height <= SIDE * SIDE && video_read(video, rgb)) {
+    int64_t at_ms = -1;
+    while (video != nullptr && width * height <= SIDE * SIDE && video_read(video, rgb, &at_ms)) {
         red_first = frames == 0 ? is_near(rgb[0], 255) && is_near(rgb[2], 0) : red_first;
         frames++;
     }
     video_close(video);
     check(checks,
-          width == SIDE && height == SIDE && frames == 5 && red_first && is_near(rgb[0], 0) && is_near(rgb[2], 255),
+          width == SIDE && height == SIDE && frames == 5 && at_ms == 400 && red_first && is_near(rgb[0], 0) &&
+              is_near(rgb[2], 255),
           "a video is read scaled down, a frame every 100 ms, red and then blue");
     check(checks, video_open("out/tui_links.db", SIDE, 100, &width, &height) == nullptr, "a file that is no video is not");
     Thumbnail poster = { 0 };
@@ -1021,6 +1024,53 @@ static void videos_are_read_upright(Checks *checks, Arena *arena)
           decode_picture(arena, "tests/fixtures/red-blue.mov", 64, &poster) && poster.frame_count == 1 &&
               poster.width == 16 && is_near(poster.frames[0][0], 255),
           "a video's picture is its first frame");
+}
+
+// frame_at waits for the frame playing shows at now_ms to be number.
+static const VideoFrame *frame_at(Playing *playing, int64_t now_ms, uint64_t number, int64_t *next_ms)
+{
+    const VideoFrame *frame = nullptr;
+    for (int i = 0; i < 5000; i++) {
+        frame = playing_frame(playing, now_ms, next_ms);
+        if (frame != nullptr && frame->number == number) {
+            return frame;
+        }
+        clock_sleep_ms(1);
+    }
+    return frame;
+}
+
+static void videos_play(Checks *checks, Arena *arena)
+{
+    Playing *playing;
+    check(checks, playing_start(S("tests/fixtures/red-blue.mov"), 8, ignore_ready, nullptr, &playing, nullptr) == ERR_OK,
+          "a video starts playing");
+    // At 66 ms, the fixture's 12 frames a second are read at 0, 132, 198, 264, 396 and 462 ms.
+    int64_t next_ms;
+    const VideoFrame *first = frame_at(playing, 1000, 0, &next_ms);
+    check(checks, first != nullptr && first->number == 0 && is_near(first->rgb[0], 255),
+          "a video's first frame shows when it comes");
+    const VideoFrame *red = frame_at(playing, 1263, 2, &next_ms);
+    bool red_until_due = red != nullptr && red->number == 2 && is_near(red->rgb[0], 255) && next_ms == 1264;
+    const VideoFrame *blue = frame_at(playing, 1264, 3, &next_ms);
+    check(checks, red_until_due && blue != nullptr && blue->number == 3 && is_near(blue->rgb[2], 255),
+          "each frame shows at its time into the video");
+    const VideoFrame *last = frame_at(playing, 1462, 5, &next_ms);
+    bool ended = false;
+    for (int i = 0; i < 5000 && !(ended = playing_ended(playing, 1462 + VIDEO_FRAME_MS)); i++) {
+        clock_sleep_ms(1);
+    }
+    check(checks, last != nullptr && last->number == 5 && !playing_ended(playing, 1462 + VIDEO_FRAME_MS - 1) && ended,
+          "a video ends a frame's time after its last frame shows");
+    playing_stop(playing);
+    check(checks, playing_start(S("out/tui_links.db"), 8, ignore_ready, nullptr, &playing, nullptr) == ERR_OK, "a file that is no video starts too");
+    ended = false;
+    for (int i = 0; i < 5000 && !(ended = playing_ended(playing, 0)); i++) {
+        clock_sleep_ms(1);
+    }
+    check(checks, ended && playing_frame(playing, 0, &next_ms) == nullptr, "and ends with no frame");
+    playing_stop(playing);
+    (void)arena;
 }
 
 // image_cells is how many of the screen's cells show a picture.
@@ -1100,6 +1150,65 @@ static String rendered(Shown *shown)
     StringBuilder out = str_builder_create(shown->arena, 8192);
     screen_render(shown->screen, &out);
     return str_builder_finish(&out);
+}
+
+// click_picture clicks the first cell of the screen that shows a picture.
+static void click_picture(Shown *shown)
+{
+    for (int y = 0; y < screen_height(shown->screen); y++) {
+        for (int x = 0; x < screen_width(shown->screen); x++) {
+            if (screen_cell(shown->screen, x, y)->image != 0) {
+                press(shown, str_cstr(shown->arena, str_format(shown->arena, "\x1b[<0;%d;%dM", x + 1, y + 1)));
+                return;
+            }
+        }
+    }
+}
+
+// sent_frame waits for the picture to be sent again.
+static bool sent_frame(Shown *shown)
+{
+    for (int i = 0; i < 5000; i++) {
+        pictures_take(shown->view->pictures);
+        element_invalidate(shown->view->message_list, WORK_PAINT);
+        draw(shown, 80, 24);
+        if (str_contains(rendered(shown), S("\x1b_Ga=T,"))) {
+            return true;
+        }
+        clock_sleep_ms(1);
+    }
+    return false;
+}
+
+static void tui_plays_videos(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_playing.db");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Watch",
+                                                       .attachment = "tests/fixtures/red-blue.mov",
+                                                       .attachment_type = "video/quicktime", .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    bool started = pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK;
+    tui_set_time(view->ui, 1000);
+    check(checks, started && sent_frame(&shown), "a video's first frame is sent");
+    draw(&shown, 80, 24);
+    bool still = !str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    click_picture(&shown);
+    check(checks, still && sent_frame(&shown), "a click on a video plays it in place");
+    click_picture(&shown);
+    bool stopped = sent_frame(&shown);
+    tui_set_time(view->ui, 2000);
+    draw(&shown, 80, 24);
+    check(checks, stopped && !str_contains(rendered(&shown), S("\x1b_Ga=T,")),
+          "a second click stops it, and its first frame shows again");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
 }
 
 static void tui_animates_pictures(Checks *checks, Arena *arena)
@@ -1294,9 +1403,11 @@ int main(void)
     tui_links_urls_and_files(&checks, arena);
     thumbnails_are_upright_rgb(&checks, arena);
     videos_are_read_upright(&checks, arena);
+    videos_play(&checks, arena);
     tui_shows_pictures(&checks, arena);
     tui_animates_pictures(&checks, arena);
     tui_shows_videos(&checks, arena);
+    tui_plays_videos(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

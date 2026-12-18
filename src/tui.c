@@ -458,24 +458,34 @@ static void show_messages(View *view, const Loaded *loaded)
     tui_list_select(view->message_list, row);
 }
 
+static bool is_video(const Attachment *attachment)
+{
+    return str_starts_with(attachment->mime_type, S("video/"));
+}
+
 // is_picture says whether attachment is shown as a picture: a video as its
 // first frame.
 static bool is_picture(const Attachment *attachment)
 {
-    String type = attachment->mime_type;
-    return !attachment->missing && (str_starts_with(type, S("image/")) || str_starts_with(type, S("video/")));
+    return !attachment->missing && (str_starts_with(attachment->mime_type, S("image/")) || is_video(attachment));
+}
+
+// picture_side is the most pixels a picture is decoded at on its longer side.
+static int picture_side(const View *view)
+{
+    return PICTURE_LINES * view->cell.height * PICTURE_SCALE;
 }
 
 // lay_pictures lays out the pictures of message from line y in a row width
 // wide, draws them on canvas unless that is nullptr, and returns the lines
 // they take: PICTURE_LINES for one still being decoded, and none for one that
-// cannot be shown.
-static int lay_pictures(const View *view, const Message *message, int width, Canvas *canvas, int y)
+// cannot be shown. places, unless nullptr, gets where each attachment shows.
+static int lay_pictures(const View *view, const Message *message, int width, Canvas *canvas, int y, Rect *places)
 {
     if (view->pictures == nullptr || !view->pictures_shown || view->cell.width == 0 || view->cell.height == 0) {
         return 0;
     }
-    int max_side = PICTURE_LINES * view->cell.height * PICTURE_SCALE;
+    int max_side = picture_side(view);
     TuiSize most = { width - PICTURE_X - MESSAGE_MARGIN, PICTURE_LINES };
     int64_t now_ms = tui_now_ms(view->ui);
     int lines = 0;
@@ -492,6 +502,9 @@ static int lay_pictures(const View *view, const Message *message, int width, Can
             continue;
         }
         TuiSize cells = tui_image_cells(image->size, most, view->cell);
+        if (places != nullptr) {
+            places[i] = (Rect){ PICTURE_X, y + lines, cells.width, cells.height };
+        }
         if (canvas != nullptr) {
             tui_image_draw(canvas_screen(canvas), (Rect){ PICTURE_X, y + lines, cells.width, cells.height }, *image);
             if (next_ms != INT64_MAX) {
@@ -510,7 +523,8 @@ static int message_height(size_t row, int width, const void *state)
     if (text_width < 1) {
         return 1;
     }
-    return wrapped_rows(view->lines[row], text_width) + lay_pictures(view, &view->messages[row], width, nullptr, 0);
+    return wrapped_rows(view->lines[row], text_width) +
+           lay_pictures(view, &view->messages[row], width, nullptr, 0, nullptr);
 }
 
 // paint_message draws a message's line, its search marked, and its pictures under it.
@@ -525,7 +539,32 @@ static void paint_message(Canvas *canvas, size_t row, bool selected, const void 
     String line = view->lines[row];
     canvas_wrapped(canvas, (Rect){ MESSAGE_MARGIN, 0, text_width, size.height }, 0, line,
                    tui_text_string(&view->message_search.text));
-    lay_pictures(view, &view->messages[row], size.width, canvas, wrapped_rows(line, text_width));
+    lay_pictures(view, &view->messages[row], size.width, canvas, wrapped_rows(line, text_width), nullptr);
+}
+
+// message_clicked plays or stops a video clicked at x, y in a message.
+static void message_clicked(Element list, size_t row, int x, int y, void *state)
+{
+    View *view = state;
+    const Message *message = &view->messages[row];
+    int width = element_frame(list).width - 2; // in the border, as the list lays out its rows
+    int text_width = width - 2 * MESSAGE_MARGIN;
+    if (message->attachment_count == 0 || text_width < 1) {
+        return;
+    }
+    Rect *places = arena_push(view->scratch, message->attachment_count * sizeof *places);
+    memset(places, 0, message->attachment_count * sizeof *places);
+    lay_pictures(view, message, width, nullptr, wrapped_rows(view->lines[row], text_width), places);
+    for (size_t i = 0; i < message->attachment_count; i++) {
+        if (!rect_contains(places[i], x, y) || !is_video(&message->attachments[i])) {
+            continue;
+        }
+        Err err;
+        if (pictures_play(view->pictures, message->attachments[i].path, picture_side(view), &err) != ERR_OK) {
+            show_notice(view, true, "%s", err.msg);
+        }
+        element_invalidate(list, WORK_PAINT);
+    }
 }
 
 // paint_no_messages says why there are no messages.
@@ -1181,8 +1220,8 @@ static View *view_create(Arena *arena, ColorDepth depth)
                                            .ops = { .paint = paint_no_chats }, .state = view });
     view->message_list =
         tui_list_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL },
-                        (TuiListSpec){ .paint_row = paint_message, .height = message_height, .state = view,
-                                       .from_bottom = true, .scroll = true });
+                        (TuiListSpec){ .paint_row = paint_message, .height = message_height, .click = message_clicked,
+                                       .state = view, .from_bottom = true, .scroll = true });
     add(workspace, view->message_list);
     attach(view->message_list, (ElementSpec){ .position = TUI_ABSOLUTE, .pass_through = true,
                                               .ops = { .paint = paint_no_messages }, .state = view });
