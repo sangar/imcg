@@ -23,7 +23,7 @@ imcg's older forms still work: `imcg history 42` and `imcg send <to> [<text>] [-
 
 | Key | Action |
 |---|---|
-| `↑` `↓` or `j` `k`, `g` `G`, `PgUp` `PgDn`, `Ctrl-U` `Ctrl-D` | Move through the chats or the messages, and through a message taller than the pane a line or a page at a time |
+| `↑` `↓` or `j` `k`, `g` `G`, `PgUp` `PgDn`, `Ctrl-U` `Ctrl-D` | Move through the chats, or scroll the messages |
 | `Tab` `Shift-Tab` | Next, previous pane |
 | `Enter` | Write a message; in the box, send it |
 | `/` | Filter the chats, or search the messages, then `n` `N` for older and newer matches |

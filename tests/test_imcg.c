@@ -887,18 +887,16 @@ static void tui_follows_new_messages(Checks *checks, Arena *arena)
     chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 60, .chat = 1, .text = "\x1b[2Jred", .handle = 1, .seconds = 2000 });
     bool loaded = load(&shown, 2);
     press(&shown, "");
-    check(checks, loaded && shows(&shown, "┫ 40/43 ┣") && shows(&shown, "▎• 00:17 +4700000001 nr. 47") &&
-                      !shows(&shown, "red"),
-          "a view moved up stays at its message");
+    check(checks, loaded && !shows(&shown, "nr. 48") && shows(&shown, "nr. 47") && shows(&shown, "┫ 40/43 ┣"),
+          "a view scrolled up stays at its message");
     press(&shown, "G");
     check(checks, shows(&shown, "+4700000001 ^[[2Jred"), "control characters in a message are shown, not acted on");
 
     press(&shown, "/NR. 3");
     press(&shown, "\r");
-    check(checks, shows(&shown, "┫ 32/43 ┣") && shows(&shown, "▎• 00:17 +4700000001 nr. 39"),
-          "a search goes to the newest match");
+    check(checks, shows(&shown, "nr. 39") && !shows(&shown, "nr. 40"), "a search goes to the newest match");
     press(&shown, "n");
-    check(checks, shows(&shown, "┫ 31/43 ┣"), "n goes to an older match");
+    check(checks, shows(&shown, "nr. 38") && !shows(&shown, "nr. 39"), "n goes to an older match");
     press(&shown, "NN");
     check(checks, shows(&shown, "No newer match"), "a search past the last match says so");
 

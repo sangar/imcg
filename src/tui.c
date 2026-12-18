@@ -428,8 +428,9 @@ static void write_lines(View *view, Arena *arena)
     }
 }
 
-// show_messages replaces the messages shown. The newest stays selected, and
-// another one selected in the same chat stays so, or the oldest when it is gone.
+// show_messages replaces the messages shown. A view at the newest message
+// follows new ones, and one scrolled up in the same chat keeps its message at
+// the bottom, or the oldest when that is gone.
 static void show_messages(View *view, const Loaded *loaded)
 {
     const Chat *open = open_chat(view);
@@ -437,9 +438,9 @@ static void show_messages(View *view, const Loaded *loaded)
         arena_destroy(loaded->arena);
         return;
     }
-    size_t selected = tui_list_selected(view->message_list);
-    bool holds = selected + 1 < view->message_count && chat_ids_contain(open->ids, open->id_count, view->shown_chat);
-    int64_t held_id = holds ? view->messages[selected].id : 0;
+    size_t bottom = tui_list_selected(view->message_list);
+    bool holds = bottom + 1 < view->message_count && chat_ids_contain(open->ids, open->id_count, view->shown_chat);
+    int64_t held_id = holds ? view->messages[bottom].id : 0;
 
     arena_destroy(view->messages_arena);
     view->messages_arena = loaded->arena;
@@ -503,8 +504,7 @@ static int message_height(size_t row, int width, const void *state)
     return wrapped_rows(view->lines[row], text_width) + lay_pictures(view, &view->messages[row], width, nullptr, 0);
 }
 
-// paint_message draws a message's line, its search marked, and its pictures
-// under it, with a bar beside the one selected while the pane has the focus.
+// paint_message draws a message's line, its search marked, and its pictures under it.
 static void paint_message(Canvas *canvas, size_t row, bool selected, const void *state)
 {
     const View *view = state;
@@ -517,9 +517,6 @@ static void paint_message(Canvas *canvas, size_t row, bool selected, const void 
     canvas_wrapped(canvas, (Rect){ MESSAGE_MARGIN, 0, text_width, size.height }, 0, line,
                    tui_text_string(&view->message_search.text));
     lay_pictures(view, &view->messages[row], size.width, canvas, wrapped_rows(line, text_width));
-    for (int y = 0; selected && has_focus(view, view->message_list) && y < size.height; y++) {
-        canvas_text(canvas, 0, y, S("▎"), CYAN, ATTR_BOLD);
-    }
 }
 
 // paint_no_messages says why there are no messages.
@@ -737,8 +734,9 @@ static void clear_message_search(View *view)
     mark_matches(view);
 }
 
-// find_message selects the next message that holds the search, ignoring case
-// and styles: older or newer than the one selected, or that one with here_too.
+// find_message scrolls to the next message that holds the search, ignoring
+// case and styles: older or newer than the one at the bottom, or that one with
+// here_too.
 static void find_message(View *view, bool older, bool here_too)
 {
     String search = tui_text_string(&view->message_search.text);
@@ -821,7 +819,7 @@ static const KeyHelp CHATS_HELP[] = {
 };
 
 static const KeyHelp MESSAGES_HELP[] = {
-    { "↑ ↓  j k", "Message, or line of a long one" },
+    { "↑ ↓  j k", "Scroll a line" },
     { "g G  Home End", "Oldest, newest message" },
     { "PgUp PgDn", "Page; Ctrl-U Ctrl-D half a page" },
     { "Enter", "Write a message" },
@@ -885,24 +883,25 @@ static bool discard_event(Element self, const Event *event, void *state)
     return false;
 }
 
-// half_page moves the focused pane's selection by half its height in rows.
+// half_page moves the focused pane by half its height.
 static bool half_page(View *view, int direction)
 {
-    bool in_chats = has_focus(view, view->chat_list);
-    Element list = in_chats ? view->chat_list : view->message_list;
-    size_t count = in_chats ? view->row_count : view->message_count;
-    if ((!in_chats && !has_focus(view, view->message_list)) || count == 0) {
+    int half = element_bounds(has_focus(view, view->chat_list) ? view->chat_list : view->message_list).height / 2;
+    if (has_focus(view, view->message_list)) {
+        for (int i = 0; i < half; i++) {
+            tui_list_move(view->message_list, direction < 0 ? TUI_LIST_UP : TUI_LIST_DOWN);
+        }
+        return true;
+    }
+    if (!has_focus(view, view->chat_list) || view->row_count == 0) {
         return false;
     }
-    size_t selected = tui_list_selected(list);
-    size_t half = (size_t)element_bounds(list).height / 2;
-    size_t last = count - 1;
-    size_t row = direction < 0 ? (selected > half ? selected - half : 0)
-                               : (last - selected > half ? selected + half : last);
-    tui_list_select(list, row);
-    if (in_chats) {
-        chat_moved(list, row, view);
-    }
+    size_t selected = tui_list_selected(view->chat_list);
+    size_t last = view->row_count - 1;
+    size_t row = direction < 0 ? (selected > (size_t)half ? selected - (size_t)half : 0)
+                               : (last - selected > (size_t)half ? selected + (size_t)half : last);
+    tui_list_select(view->chat_list, row);
+    chat_moved(view->chat_list, row, view);
     return true;
 }
 
@@ -1059,7 +1058,7 @@ static void arrange_footer(View *view)
         { { "/", 1 }, { "filter", 6 } }, { { "q", 1 }, { "quit", 4 } },      { { "?", 1 }, { "help", 4 } },
     };
     static const TuiHint MESSAGES_HINTS[] = {
-        { { "↑↓", 6 }, { "move", 4 } },  { { "enter", 5 }, { "write", 5 } }, { { "tab", 3 }, { "pane", 4 } },
+        { { "↑↓", 6 }, { "scroll", 6 } }, { { "enter", 5 }, { "write", 5 } }, { { "tab", 3 }, { "pane", 4 } },
         { { "/", 1 }, { "search", 6 } },  { { "q", 1 }, { "quit", 4 } },      { { "?", 1 }, { "help", 4 } },
     };
     static const TuiHint COMPOSER_HINTS[] = {
@@ -1174,7 +1173,7 @@ static View *view_create(Arena *arena, ColorDepth depth)
     view->message_list =
         tui_list_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL },
                         (TuiListSpec){ .paint_row = paint_message, .height = message_height, .state = view,
-                                       .plain = true, .from_bottom = true });
+                                       .from_bottom = true, .scroll = true });
     add(workspace, view->message_list);
     attach(view->message_list, (ElementSpec){ .position = TUI_ABSOLUTE, .pass_through = true,
                                               .ops = { .paint = paint_no_messages }, .state = view });
