@@ -7,8 +7,11 @@
 
 #include "platform/thumbnail.h"
 
-// PICTURES_MAX stays under the 64 pictures a libtui screen holds.
-enum { PICTURES_MAX = 48 };
+enum {
+    PICTURES_MAX = 48,                 // under the 64 pictures a libtui screen holds
+    PICTURES_BYTES = 192 * 1024 * 1024, // what the pictures kept take, put away beyond it
+    ANIMATION_BYTES = 8 * 1024 * 1024,  // what one animation's frames take
+};
 
 // Decoding is one picture asked of the thread and given back, in an arena of
 // its own that the thread owns until then.
@@ -26,8 +29,11 @@ typedef struct Picture {
     Arena *arena;
     String path;
     bool loading;
-    TuiImage image; // id 0 when it cannot be shown
-    uint64_t used;  // when it was last found
+    TuiImage image; // id 0 when it cannot be shown; data is the frame last found
+    Thumbnail thumbnail;
+    int64_t duration_ms; // of all its frames
+    size_t bytes;
+    uint64_t used; // when it was last found
 } Picture;
 
 struct Pictures {
@@ -41,6 +47,7 @@ struct Pictures {
     Picture kept[PICTURES_MAX];
     Picture put_away[PICTURES_MAX];
     size_t put_away_count;
+    size_t bytes; // what the pictures kept take
     uint64_t finds;
     uint32_t next_id;
 };
@@ -55,7 +62,8 @@ static void *run_pictures(void *argument)
             continue;
         }
         const char *path = str_cstr(decoding->arena, decoding->path);
-        decoding->decoded = thumbnail_decode(decoding->arena, path, decoding->max_side, &decoding->thumbnail);
+        decoding->decoded =
+            thumbnail_decode(decoding->arena, path, decoding->max_side, ANIMATION_BYTES, &decoding->thumbnail);
         if (!queue_push(pictures->decoded, decoding)) {
             arena_destroy(decoding->arena);
             continue;
@@ -88,6 +96,7 @@ Error pictures_start(void (*ready)(void *context), void *context, Pictures **pic
 // put_away frees picture, or keeps it for pictures_tidy while the screen may show it.
 static void put_away(Pictures *pictures, Picture *picture)
 {
+    pictures->bytes -= picture->bytes;
     if (picture->image.id != 0) {
         pictures->put_away[pictures->put_away_count++] = *picture;
     } else {
@@ -96,25 +105,28 @@ static void put_away(Pictures *pictures, Picture *picture)
     *picture = (Picture){ 0 };
 }
 
-// room is a place for one more picture: a free one, or the one found longest
-// ago, put away; nullptr while every one is being decoded.
+// room is a place for one more picture, made by putting away those found
+// longest ago while every place is taken or the pictures take too much;
+// nullptr while every one is being decoded.
 static Picture *room(Pictures *pictures)
 {
-    Picture *oldest = nullptr;
-    for (size_t i = 0; i < PICTURES_MAX; i++) {
-        Picture *picture = &pictures->kept[i];
-        if (picture->arena == nullptr) {
-            return picture;
+    while (true) {
+        Picture *free = nullptr;
+        Picture *oldest = nullptr;
+        for (size_t i = 0; i < PICTURES_MAX; i++) {
+            Picture *picture = &pictures->kept[i];
+            if (picture->arena == nullptr) {
+                free = picture;
+            } else if (!picture->loading && (oldest == nullptr || picture->used < oldest->used)) {
+                oldest = picture;
+            }
         }
-        if (!picture->loading && (oldest == nullptr || picture->used < oldest->used)) {
-            oldest = picture;
+        bool fits = free != nullptr && pictures->bytes <= PICTURES_BYTES;
+        if (fits || oldest == nullptr || pictures->put_away_count == PICTURES_MAX) {
+            return free;
         }
-    }
-    if (oldest != nullptr && pictures->put_away_count < PICTURES_MAX) {
         put_away(pictures, oldest);
-        return oldest;
     }
-    return nullptr;
 }
 
 static Picture *ask_for(Pictures *pictures, String path, int max_side)
@@ -134,8 +146,31 @@ static Picture *ask_for(Pictures *pictures, String path, int max_side)
     return picture;
 }
 
-const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, bool *loading)
+// show_frame makes picture's image its frame for now_ms and returns when the
+// next shows.
+static int64_t show_frame(Picture *picture, int64_t now_ms)
 {
+    const Thumbnail *thumbnail = &picture->thumbnail;
+    size_t frame = 0;
+    int64_t next_ms = INT64_MAX;
+    if (thumbnail->frame_count > 1) {
+        int64_t into = now_ms % picture->duration_ms;
+        int64_t end = thumbnail->delays_ms[0];
+        while (into >= end) {
+            end += thumbnail->delays_ms[++frame];
+        }
+        next_ms = now_ms - into + end;
+    }
+    picture->image.data = (String){ (const char *)thumbnail->frames[frame],
+                                    (size_t)thumbnail->width * (size_t)thumbnail->height * 3 };
+    picture->image.version = frame;
+    return next_ms;
+}
+
+const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int64_t now_ms, int64_t *next_ms,
+                              bool *loading)
+{
+    *next_ms = INT64_MAX;
     Picture *found = nullptr;
     for (size_t i = 0; i < PICTURES_MAX && found == nullptr; i++) {
         Picture *picture = &pictures->kept[i];
@@ -147,6 +182,7 @@ const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, boo
         return nullptr;
     }
     found->used = ++pictures->finds;
+    *next_ms = show_frame(found, now_ms);
     return &found->image;
 }
 
@@ -172,10 +208,14 @@ bool pictures_take(Pictures *pictures)
             picture->loading = false;
             const Thumbnail *thumbnail = &decoding->thumbnail;
             if (decoding->decoded) {
-                size_t bytes = (size_t)thumbnail->width * (size_t)thumbnail->height * 3;
+                picture->thumbnail = *thumbnail;
                 picture->image = (TuiImage){ .id = next_id(pictures), .kind = TUI_IMAGE_RGB,
-                                             .size = { thumbnail->width, thumbnail->height },
-                                             .data = { (const char *)thumbnail->rgb, bytes } };
+                                             .size = { thumbnail->width, thumbnail->height } };
+                picture->bytes = thumbnail->frame_count * (size_t)thumbnail->width * (size_t)thumbnail->height * 4;
+                pictures->bytes += picture->bytes;
+                for (size_t frame = 0; frame < thumbnail->frame_count; frame++) {
+                    picture->duration_ms += thumbnail->delays_ms[frame];
+                }
             }
         }
     }

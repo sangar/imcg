@@ -950,6 +950,17 @@ static String write_red_over_blue(Arena *arena)
     return written == ERR_OK ? path : S("");
 }
 
+// TWO_FRAMES is a GIF four pixels square: red for 50 ms, then blue over its
+// top left quarter for 200 ms.
+static const String TWO_FRAMES = { "\x47\x49\x46\x38\x39\x61\x04\x00\x04\x00\x91\x00\x00\xff\x00\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\x21\xff\x0b\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x04\x05\x00\x00\x00\x2c\x00\x00\x00\x00\x04\x00\x04\x00\x00\x02\x0a\x04\x08\x10\x20\x40\x80\x00\x01\x02\x05\x00\x21\xf9\x04\x04\x14\x00\x00\x00\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x03\x4c\x98\x14\x00\x3b", 100 };
+
+static String write_two_frames(Arena *arena)
+{
+    String path = path_absolute(arena, S("out/two frames.gif"));
+    Error written = file_write_all(path, TWO_FRAMES, 0644, nullptr);
+    return written == ERR_OK ? path : S("");
+}
+
 static bool is_near(uint8_t value, uint8_t wanted)
 {
     return value > wanted ? value - wanted <= 2 : wanted - value <= 2;
@@ -958,13 +969,19 @@ static bool is_near(uint8_t value, uint8_t wanted)
 static void thumbnails_are_upright_rgb(Checks *checks, Arena *arena)
 {
     Thumbnail thumbnail = { 0 };
-    bool decoded = thumbnail_decode(arena, str_cstr(arena, write_red_over_blue(arena)), 64, &thumbnail);
-    const uint8_t *last = thumbnail.rgb + 3 * 7;
+    bool decoded = thumbnail_decode(arena, str_cstr(arena, write_red_over_blue(arena)), 64, 1 << 20, &thumbnail);
+    const uint8_t *first = decoded ? thumbnail.frames[0] : nullptr;
     check(checks,
-          decoded && thumbnail.width == 2 && thumbnail.height == 4 && is_near(thumbnail.rgb[0], 255) &&
-              is_near(thumbnail.rgb[2], 0) && is_near(last[0], 0) && is_near(last[2], 255),
+          decoded && thumbnail.width == 2 && thumbnail.height == 4 && thumbnail.frame_count == 1 &&
+              is_near(first[0], 255) && is_near(first[2], 0) && is_near(first[3 * 7], 0) && is_near(first[3 * 7 + 2], 255),
           "a picture is decoded upright, as RGB");
-    check(checks, !thumbnail_decode(arena, "out/tui_links.db", 64, &thumbnail), "a file that is no picture is not");
+    decoded = thumbnail_decode(arena, str_cstr(arena, write_two_frames(arena)), 64, 1 << 20, &thumbnail);
+    const uint8_t *second = decoded && thumbnail.frame_count == 2 ? thumbnail.frames[1] : nullptr;
+    check(checks,
+          second != nullptr && thumbnail.delays_ms[0] == 50 && thumbnail.delays_ms[1] == 200 && is_near(second[2], 255) &&
+              is_near(second[3 * 15], 255),
+          "an animation's frames are decoded whole, each with its delay");
+    check(checks, !thumbnail_decode(arena, "out/tui_links.db", 64, 1 << 20, &thumbnail), "a file that is no picture is not");
 }
 
 // image_cells is how many of the screen's cells show a picture.
@@ -1007,6 +1024,48 @@ static void tui_shows_pictures(Checks *checks, Arena *arena)
     screen_render(shown.screen, &rendered);
     check(checks, image_cells(&shown) == 8 * 8 && str_contains(str_builder_finish(&rendered), S("\x1b_Ga=T,")),
           "a decoded picture shows under its message, sent in kitty's protocol");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
+}
+
+// rendered is what the terminal is sent for the screen as it now is.
+static String rendered(Shown *shown)
+{
+    StringBuilder out = str_builder_create(shown->arena, 8192);
+    screen_render(shown->screen, &out);
+    return str_builder_finish(&out);
+}
+
+static void tui_animates_pictures(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_animation.db");
+    String gif = write_two_frames(arena);
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Haha",
+                                                       .attachment = str_cstr(arena, gif), .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    check(checks, pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK, "the pictures' thread starts");
+    draw(&shown, 80, 24);
+    for (int i = 0; i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    tui_set_time(view->ui, 1000);
+    draw(&shown, 80, 24);
+    bool first = str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    tui_set_time(view->ui, 1040);
+    draw(&shown, 80, 24);
+    bool early = str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    tui_set_time(view->ui, 1050);
+    draw(&shown, 80, 24);
+    check(checks, first && !early && str_contains(rendered(&shown), S("\x1b_Ga=T,")),
+          "a GIF's next frame is sent when the one before has shown for its delay");
     pictures_stop(view->pictures);
     view->pictures = nullptr;
     close_shown(&shown);
@@ -1169,6 +1228,7 @@ int main(void)
     tui_links_urls_and_files(&checks, arena);
     thumbnails_are_upright_rgb(&checks, arena);
     tui_shows_pictures(&checks, arena);
+    tui_animates_pictures(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

@@ -474,13 +474,16 @@ static int lay_pictures(const View *view, const Message *message, int width, Can
     }
     int max_side = PICTURE_LINES * view->cell.height * PICTURE_SCALE;
     TuiSize most = { width - PICTURE_X - MESSAGE_MARGIN, PICTURE_LINES };
+    int64_t now_ms = tui_now_ms(view->ui);
     int lines = 0;
     for (size_t i = 0; i < message->attachment_count && most.width > 0; i++) {
         if (!is_picture(&message->attachments[i])) {
             continue;
         }
         bool loading;
-        const TuiImage *image = pictures_find(view->pictures, message->attachments[i].path, max_side, &loading);
+        int64_t next_ms;
+        const TuiImage *image =
+            pictures_find(view->pictures, message->attachments[i].path, max_side, now_ms, &next_ms, &loading);
         if (image == nullptr) {
             lines += loading ? PICTURE_LINES : 0;
             continue;
@@ -488,6 +491,9 @@ static int lay_pictures(const View *view, const Message *message, int width, Can
         TuiSize cells = tui_image_cells(image->size, most, view->cell);
         if (canvas != nullptr) {
             tui_image_draw(canvas_screen(canvas), (Rect){ PICTURE_X, y + lines, cells.width, cells.height }, *image);
+            if (next_ms != INT64_MAX) {
+                canvas_animate_at(canvas, next_ms);
+            }
         }
         lines += cells.height;
     }

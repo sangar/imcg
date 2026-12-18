@@ -12,8 +12,10 @@ typedef struct Pictures Pictures;
 [[nodiscard]] Error pictures_start(void (*ready)(void *context), void *context, Pictures **pictures, Err *err);
 // pictures_find is the picture in the file at path, at most max_side pixels on
 // its longer side, or nullptr while it is decoded, which the first call asks
-// for, and when it cannot be. loading says which.
-const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, bool *loading);
+// for, and when it cannot be. loading says which. An animation is at its frame
+// for now_ms, and next_ms when the next shows; a still's next_ms is INT64_MAX.
+const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, int64_t now_ms, int64_t *next_ms,
+                              bool *loading);
 // pictures_take takes what the thread decoded and reports whether there was any.
 bool pictures_take(Pictures *pictures);
 // pictures_tidy takes the pictures put away to make room off screen and frees
