@@ -29,7 +29,7 @@ All four commands work against Messages.app, checked by hand on 13 November. `se
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | Links in the TUI | 18 December 2026 | 185 checks, green |
+| imcg | Photos in the TUI, on unmerged libtui and libmc | 18 December 2026 | 190 checks, green |
 
 ## Proof of concept
 
@@ -133,10 +133,11 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 Now. Messages.app shows each photo in the conversation; the TUI shows only its name. The bar is a photo under its message, sized to the pane, in a terminal that speaks kitty's graphics protocol, such as Rex, kitty or Ghostty, and the name as now everywhere else.
 
-1. [ ] **Rows of different heights in libtui's list,** so a message with a photo takes the rows it needs. `tui_list` gets a height for each row; today every row is one high and the messages pane is a `tui_log` of text lines.
-2. [ ] **Know whether the terminal shows pictures,** by asking with kitty's `a=q` query in libmc's `reply.h` and reporting the answer from libtui's session, with the cell size in pixels from `tui_session_cell`.
-3. [ ] **Thumbnails from ImageIO** for HEIC, JPEG, PNG and a GIF's first frame, made on a thread and kept in memory. ImageIO's headers clash with libtui's `Rect` and libmc's `Style`, so the code compiles apart, as `src/platform/thumbnail_darwin.c`.
-4. [ ] **The messages pane on the list,** a message per row with its selection as the focus, and `/`, `n` and `N` selecting the matching message.
+1. [x] **Rows of different heights in libtui's list,** so a message with a photo takes the rows it needs. In libtui #14 on 18 December, with a message taller than the pane read a line or a page at a time, and in #16 rows that sit at the bottom and wrapped styled text with search marks.
+2. [x] **Know whether the terminal shows pictures,** by asking with kitty's `a=q` query in libmc's `reply.h` (libmc #87) and reporting the answer from libtui's session (libtui #15), with the cell size in pixels from `tui_session_cell`. Rex answers OK.
+3. [x] **Thumbnails from ImageIO,** upright, at most twice the pixels of 8 lines on the longer side, made on a thread in `src/pictures.c` and the 48 last found kept in memory. ImageIO's headers clash with libtui's `Rect` and libmc's `Style`, so the decoder compiles apart, as `src/platform/thumbnail_darwin.c`.
+4. [x] **The messages pane on the list,** a message per row with a bar beside the selected one, and `/`, `n` and `N` selecting the matching message. A synthetic chat showed its photo in Rex on 18 December.
+5. [ ] **Pin libtui's master** once libmc #87 and libtui #14, #15 and #16 are merged; imcg pins their merge on libtui's `imcg-images` branch until then.
 
 Videos (a poster frame, then playing in place) and GIFs that move come after, by decoding frames on a thread.
 

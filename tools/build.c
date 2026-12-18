@@ -86,7 +86,10 @@ static const char *const SQLITE_FLAGS[] = {
     "-O2", "-w", "-DSQLITE_THREADSAFE=2", "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0",
     "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED",
 };
-static const char *const FRAMEWORKS[] = { "CoreServices", "SystemConfiguration", "CoreFoundation" };
+static const char *const FRAMEWORKS[] = { "CoreServices", "SystemConfiguration", "CoreFoundation", "CoreGraphics",
+                                          "ImageIO" };
+// PLATFORM_SOURCES are compiled apart from the rest, whose code is one translation unit.
+static const char *const PLATFORM_SOURCES[] = { "src/platform/thumbnail_darwin.c" };
 static const char *const LIBMC_DIR = "deps/libtui/deps/libmc";
 static const char *const PROGRAM = "imcg";
 static const char *const TESTS = "out/test_imcg";
@@ -1131,13 +1134,17 @@ static const char *compile_sqlite(Report *report, const Build *build)
 }
 
 // compile_unit compiles source, which includes the rest of the program, and
-// links it as binary, every time: nothing tracks which headers it includes.
+// the platform's sources, and links them as binary, every time: nothing tracks
+// which headers they include.
 static void compile_unit(const Report *report, const Build *build, const char *source, const char *binary)
 {
     Command command = { 0 };
     push_compile_command(&command, build);
     push_diagnostics_color(report, &command);
     command_push(&command, source);
+    for (size_t i = 0; i < sizeof PLATFORM_SOURCES / sizeof *PLATFORM_SOURCES; i++) {
+        command_push(&command, PLATFORM_SOURCES[i]);
+    }
     command_push(&command, build->sqlite);
     command_push(&command, build->libtui);
     command_push(&command, build->libmc);

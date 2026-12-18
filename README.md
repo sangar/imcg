@@ -23,7 +23,7 @@ imcg's older forms still work: `imcg history 42` and `imcg send <to> [<text>] [-
 
 | Key | Action |
 |---|---|
-| `↑` `↓` or `j` `k`, `g` `G`, `PgUp` `PgDn`, `Ctrl-U` `Ctrl-D` | Move through the chats, or scroll the messages |
+| `↑` `↓` or `j` `k`, `g` `G`, `PgUp` `PgDn`, `Ctrl-U` `Ctrl-D` | Move through the chats or the messages, and through a message taller than the pane a line or a page at a time |
 | `Tab` `Shift-Tab` | Next, previous pane |
 | `Enter` | Write a message; in the box, send it |
 | `/` | Filter the chats, or search the messages, then `n` `N` for older and newer matches |
@@ -31,7 +31,7 @@ imcg's older forms still work: `imcg history 42` and `imcg send <to> [<text>] [-
 | `q` | Quit; asks first when a message is written but not sent |
 | `Ctrl-C` `Ctrl-Z` | Quit at once with exit code 130; suspend |
 
-URLs in messages, and the names of attachments on disk, are links the terminal opens; a link preview shows only its URL.
+URLs in messages, and the names of attachments on disk, are links the terminal opens; a link preview shows only its URL. In a terminal that shows pictures in kitty's graphics protocol, such as Rex, kitty or Ghostty, each photo shows under its message, at most 8 lines high.
 
 It is drawn in the terminal's own colours, or with `NO_COLOR` in none. A message still being sent when you quit is finished first, after the terminal is back.
 

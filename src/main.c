@@ -18,6 +18,7 @@
 #include "typedstream.c"
 #include "watch_cmd.c"
 #include "loader.c"
+#include "pictures.c"
 #include "tui.c"
 
 enum { EXIT_USAGE = 2, EXIT_INTERRUPTED = 130, STANDARD_INPUT = 0, STANDARD_OUTPUT = 1 };

@@ -13,6 +13,7 @@
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
 #include "../src/loader.c"
+#include "../src/pictures.c"
 #include "../src/tui.c"
 
 typedef struct Checks {
@@ -886,16 +887,18 @@ static void tui_follows_new_messages(Checks *checks, Arena *arena)
     chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 60, .chat = 1, .text = "\x1b[2Jred", .handle = 1, .seconds = 2000 });
     bool loaded = load(&shown, 2);
     press(&shown, "");
-    check(checks, loaded && !shows(&shown, "nr. 48") && shows(&shown, "nr. 47") && shows(&shown, "┫ 40/43 ┣"),
-          "a view scrolled up stays at its message");
+    check(checks, loaded && shows(&shown, "┫ 40/43 ┣") && shows(&shown, "▎• 00:17 +4700000001 nr. 47") &&
+                      !shows(&shown, "red"),
+          "a view moved up stays at its message");
     press(&shown, "G");
     check(checks, shows(&shown, "+4700000001 ^[[2Jred"), "control characters in a message are shown, not acted on");
 
     press(&shown, "/NR. 3");
     press(&shown, "\r");
-    check(checks, shows(&shown, "nr. 39") && !shows(&shown, "nr. 40"), "a search goes to the newest match");
+    check(checks, shows(&shown, "┫ 32/43 ┣") && shows(&shown, "▎• 00:17 +4700000001 nr. 39"),
+          "a search goes to the newest match");
     press(&shown, "n");
-    check(checks, shows(&shown, "nr. 38") && !shows(&shown, "nr. 39"), "n goes to an older match");
+    check(checks, shows(&shown, "┫ 31/43 ┣"), "n goes to an older match");
     press(&shown, "NN");
     check(checks, shows(&shown, "No newer match"), "a search past the last match says so");
 
@@ -935,6 +938,79 @@ static void tui_links_urls_and_files(Checks *checks, Arena *arena)
           "an attachment on disk shows its name, linked to its file");
     check(checks, shows(&shown, "+4700000001 Preview") && !shows(&shown, "pluginPayloadAttachment"),
           "a link preview's file is left out");
+    close_shown(&shown);
+}
+
+// RED_OVER_BLUE is a PNG two pixels wide and four high: two rows of red over two of blue.
+static const String RED_OVER_BLUE = { "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x04\x08\x02\x00\x00\x00\x2b\x8d\x79\x6e\x00\x00\x00\x13\x49\x44\x41\x54\x78\xda\x63\xf8\xcf\xc0\x00\x44\x0c\x50\x0a\xce\x00\x51\x00\x6f\xac\x07\xf9\x94\x7d\x27\x06\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82", 76 };
+
+// write_red_over_blue puts RED_OVER_BLUE in a file and returns its path.
+static String write_red_over_blue(Arena *arena)
+{
+    String path = path_absolute(arena, S("out/red over blue.png"));
+    Error written = file_write_all(path, RED_OVER_BLUE, 0644, nullptr);
+    return written == ERR_OK ? path : S("");
+}
+
+static bool is_near(uint8_t value, uint8_t wanted)
+{
+    return value > wanted ? value - wanted <= 2 : wanted - value <= 2;
+}
+
+static void thumbnails_are_upright_rgb(Checks *checks, Arena *arena)
+{
+    Thumbnail thumbnail = { 0 };
+    bool decoded = thumbnail_decode(arena, str_cstr(arena, write_red_over_blue(arena)), 64, &thumbnail);
+    const uint8_t *last = thumbnail.rgb + 3 * 7;
+    check(checks,
+          decoded && thumbnail.width == 2 && thumbnail.height == 4 && is_near(thumbnail.rgb[0], 255) &&
+              is_near(thumbnail.rgb[2], 0) && is_near(last[0], 0) && is_near(last[2], 255),
+          "a picture is decoded upright, as RGB");
+    check(checks, !thumbnail_decode(arena, "out/tui_links.db", 64, &thumbnail), "a file that is no picture is not");
+}
+
+// image_cells is how many of the screen's cells show a picture.
+static int image_cells(Shown *shown)
+{
+    int cells = 0;
+    for (int y = 0; y < screen_height(shown->screen); y++) {
+        for (int x = 0; x < screen_width(shown->screen); x++) {
+            cells += screen_cell(shown->screen, x, y)->image != 0;
+        }
+    }
+    return cells;
+}
+
+static void tui_shows_pictures(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_pictures.db");
+    String photo = write_red_over_blue(arena);
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Look",
+                                                       .attachment = str_cstr(arena, photo), .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    check(checks, pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK, "the pictures' thread starts");
+    draw(&shown, 80, 24);
+    String waiting = str_concat(arena, S("Look photo.heic                │\n"),
+                                str_concat(arena, str_repeat(arena, S("┃                        ┃│                                                    │\n"), 8),
+                                           S("┃                        ┃└")));
+    check(checks, str_contains(picture(&shown), waiting), "a picture being decoded takes its lines");
+    for (int i = 0; i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    draw(&shown, 80, 24);
+    StringBuilder rendered = str_builder_create(arena, 8192);
+    screen_render(shown.screen, &rendered);
+    check(checks, image_cells(&shown) == 8 * 8 && str_contains(str_builder_finish(&rendered), S("\x1b_Ga=T,")),
+          "a decoded picture shows under its message, sent in kitty's protocol");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
     close_shown(&shown);
 }
 
@@ -1093,6 +1169,8 @@ int main(void)
     tui_reports_a_failed_send(&checks, arena);
     tui_follows_new_messages(&checks, arena);
     tui_links_urls_and_files(&checks, arena);
+    thumbnails_are_upright_rgb(&checks, arena);
+    tui_shows_pictures(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

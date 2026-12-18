@@ -1,0 +1,23 @@
+#pragma once
+
+#include "tui/image.h"
+
+// Pictures decodes the photos attached to messages on a thread of its own,
+// small enough to show in a few lines, and keeps the ones last found: the
+// terminal holds no more of them than libtui can show at once.
+typedef struct Pictures Pictures;
+
+// pictures_start starts the thread. ready, called on it with context, says a
+// picture can be taken.
+[[nodiscard]] Error pictures_start(void (*ready)(void *context), void *context, Pictures **pictures, Err *err);
+// pictures_find is the picture in the file at path, at most max_side pixels on
+// its longer side, or nullptr while it is decoded, which the first call asks
+// for, and when it cannot be. loading says which.
+const TuiImage *pictures_find(Pictures *pictures, String path, int max_side, bool *loading);
+// pictures_take takes what the thread decoded and reports whether there was any.
+bool pictures_take(Pictures *pictures);
+// pictures_tidy takes the pictures put away to make room off screen and frees
+// them. Call it once screen is drawn.
+void pictures_tidy(Pictures *pictures, Screen *screen);
+// pictures_stop stops the thread and frees the pictures.
+void pictures_stop(Pictures *pictures);
