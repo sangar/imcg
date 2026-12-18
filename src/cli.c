@@ -737,25 +737,91 @@ static String event_text(Arena *arena, const Message *message)
     return S("");
 }
 
+// Messages keeps a link preview's title and picture in a file of its own
+// format ending in this; the link itself is in the text.
+static const char LINK_PREVIEW_SUFFIX[] = ".pluginPayloadAttachment";
+// Punctuation that ends a sentence rather than the URL before it.
+static const char URL_TRAILERS[] = ".,;:!?)]}'\"";
+
+// hyperlink is text as an OSC 8 hyperlink to uri.
+static String hyperlink(Arena *arena, String uri, String text)
+{
+    return str_format(arena, "\x1b]8;;%.*s\x1b\\%.*s\x1b]8;;\x1b\\", (int)uri.len, uri.data, (int)text.len, text.data);
+}
+
+static bool is_space(char c)
+{
+    return c == ' ' || c == '\n' || c == '\t';
+}
+
+// url_start is where the first http or https URL in text starts, or text.len.
+static size_t url_start(String text)
+{
+    size_t start = text.len;
+    size_t at;
+    if (str_find(text, S("http://"), &at)) {
+        start = at;
+    }
+    if (str_find(text, S("https://"), &at) && at < start) {
+        start = at;
+    }
+    return start;
+}
+
+// linked_urls is text with each http and https URL in it a hyperlink to itself.
+static String linked_urls(Arena *arena, String text)
+{
+    StringBuilder out = str_builder_create(arena, text.len + 64);
+    for (size_t start = url_start(text); start < text.len; start = url_start(text)) {
+        size_t end = start;
+        while (end < text.len && !is_space(text.data[end])) {
+            end++;
+        }
+        while (memchr(URL_TRAILERS, text.data[end - 1], sizeof URL_TRAILERS - 1) != nullptr) {
+            end--;
+        }
+        String url = str_slice(text, start, end);
+        str_builder_append(&out, str_slice(text, 0, start));
+        str_builder_append(&out, hyperlink(arena, url, url));
+        text = str_slice(text, end, text.len);
+    }
+    str_builder_append(&out, text);
+    return str_builder_finish(&out);
+}
+
+// attachment_link is an attachment's name, linked to its file when that is on disk.
+static String attachment_link(Arena *arena, const Attachment *attachment)
+{
+    String name = cli_printable(arena, attachment_name(attachment));
+    if (attachment->missing) {
+        return name;
+    }
+    return hyperlink(arena, str_concat(arena, S("file://"), str_percent_encode(arena, attachment->path, true)), name);
+}
+
 String cli_message_body(Arena *arena, const Message *message)
 {
     if (message->reaction.len > 0) {
-        return str_format(arena, "%s %.*s %s “%.*s”", message->removed ? "removed" : "reacted",
-                          (int)message->reaction.len, message->reaction.data, message->removed ? "from" : "to",
-                          (int)message->reacted_to_text.len, message->reacted_to_text.data);
+        return cli_printable(arena, str_format(arena, "%s %.*s %s “%.*s”", message->removed ? "removed" : "reacted",
+                                               (int)message->reaction.len, message->reaction.data,
+                                               message->removed ? "from" : "to", (int)message->reacted_to_text.len,
+                                               message->reacted_to_text.data));
     }
     if (message->event != EVENT_NONE) {
-        return event_text(arena, message);
+        return cli_printable(arena, event_text(arena, message));
     }
     StringList parts = { 0 };
     if (message->unsent_ms != 0) {
         strlist_push(arena, &parts, S("(unsent)"));
     }
     if (message->text.len > 0) {
-        strlist_push(arena, &parts, message->text);
+        strlist_push(arena, &parts, linked_urls(arena, cli_printable(arena, message->text)));
     }
     for (size_t i = 0; i < message->attachment_count; i++) {
-        strlist_push(arena, &parts, message->attachments[i].path);
+        const Attachment *attachment = &message->attachments[i];
+        if (!str_ends_with(attachment->path, S(LINK_PREVIEW_SUFFIX))) {
+            strlist_push(arena, &parts, attachment_link(arena, attachment));
+        }
     }
     if (message->edited_ms != 0 && message->unsent_ms == 0) {
         strlist_push(arena, &parts, S("(edited)"));
@@ -769,7 +835,7 @@ String cli_message_body(Arena *arena, const Message *message)
             str_builder_append(&reactions, cli_person(&message->reactions[i]));
         }
         str_builder_append_char(&reactions, ']');
-        strlist_push(arena, &parts, str_builder_finish(&reactions));
+        strlist_push(arena, &parts, cli_printable(arena, str_builder_finish(&reactions)));
     }
     return parts.count > 0 ? str_join(arena, parts, S(" ")) : S("(no text)");
 }

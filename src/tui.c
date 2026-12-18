@@ -392,7 +392,7 @@ static String message_line(Arena *arena, const Message *message, bool shows_read
     strftime(time_text, sizeof time_text, "%H:%M", &parts);
     Reaction sender = { .from_me = message->from_me, .sender = message->sender, .sender_name = message->sender_name };
     String who = one_line(arena, cli_person(&sender));
-    String body = cli_printable(arena, cli_message_body(arena, message));
+    String body = cli_message_body(arena, message);
     bool unread = !message->from_me && !message->read && message->event == EVENT_NONE;
     return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s\n", unread ? "\x1b[1;36m•\x1b[0m " : "  ",
                       time_text, (int)who.len, who.data, (int)body.len, body.data,

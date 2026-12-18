@@ -31,6 +31,8 @@ imcg's older forms still work: `imcg history 42` and `imcg send <to> [<text>] [-
 | `q` | Quit; asks first when a message is written but not sent |
 | `Ctrl-C` `Ctrl-Z` | Quit at once with exit code 130; suspend |
 
+URLs in messages, and the names of attachments on disk, are links the terminal opens; a link preview shows only its URL.
+
 It is drawn in the terminal's own colours, or with `NO_COLOR` in none. A message still being sent when you quit is finished first, after the terminal is back.
 
 ## Sent files

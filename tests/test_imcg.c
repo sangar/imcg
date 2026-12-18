@@ -907,6 +907,37 @@ static void tui_follows_new_messages(Checks *checks, Arena *arena)
     close_shown(&shown);
 }
 
+static void tui_links_urls_and_files(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_links.db");
+    String photo = path_absolute(arena, S("out/link photo.heic"));
+    check(checks, file_write_all(photo, S("heic"), 0644, nullptr) == ERR_OK, "the photo is on disk");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "See https://example.com/a?b=1.",
+                                                       .handle = 1, .seconds = 200 });
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 11, .chat = 1, .text = "", .attachment = str_cstr(arena, photo),
+                                                       .handle = 1, .seconds = 201 });
+    chatdb_fixture_add(shown.writer,
+                       (FixtureMessage){ .id = 12, .chat = 1, .text = "Preview",
+                                         .attachment = "/x.pluginPayloadAttachment",
+                                         .handle = 1, .seconds = 202 });
+    while (shown.view->message_count < 5 && load(&shown, 1)) {
+    }
+    draw(&shown, 120, 30);
+    StringBuilder rendered = str_builder_create(arena, 8192);
+    screen_render(shown.screen, &rendered);
+    String terminal = str_builder_finish(&rendered);
+    check(checks, str_contains(terminal, S("\x1b]8;;https://example.com/a?b=1\x1b\\https://example.com/a?b=1\x1b]8;;")),
+          "a URL in a message links to itself, without the full stop after it");
+    check(checks,
+          str_contains(terminal, str_format(arena, "\x1b]8;;file://%s/link%%20photo.heic\x1b\\photo.heic\x1b]8;;",
+                                            str_cstr(arena, path_absolute(arena, S("out"))))),
+          "an attachment on disk shows its name, linked to its file");
+    check(checks, shows(&shown, "+4700000001 Preview") && !shows(&shown, "pluginPayloadAttachment"),
+          "a link preview's file is left out");
+    close_shown(&shown);
+}
+
 static void tui_text_is_fitted(Checks *checks, Arena *arena)
 {
     check(checks, str_equal(one_line(arena, S("O\x1b[31mla\nog\tA\xcc\x8ase")), S("O^[[31mla og Åse")),
@@ -1061,6 +1092,7 @@ int main(void)
     tui_takes_a_message(&checks, arena);
     tui_reports_a_failed_send(&checks, arena);
     tui_follows_new_messages(&checks, arena);
+    tui_links_urls_and_files(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

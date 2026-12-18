@@ -79,8 +79,10 @@ String cli_printable(Arena *arena, String text);
 // it has.
 String cli_format_chat(Arena *arena, const Chat *chat, bool json);
 String cli_format_message(Arena *arena, const Message *message, const Chat *chat, bool json, bool attachments);
-// cli_message_body is the text form's last column: the text with its marks,
-// attachments and tapbacks, or what a tapback did.
+// cli_message_body is a message as the full-screen view shows it, with
+// control characters shown by cli_printable: the text with its marks,
+// attachments and tapbacks, or what a tapback did. URLs, and the names of
+// attachments on disk, are OSC 8 hyperlinks; a link preview's file is left out.
 String cli_message_body(Arena *arena, const Message *message);
 // cli_person is "me", the contact name or the handle of whoever sent a tapback or message.
 String cli_person(const Reaction *reaction);
