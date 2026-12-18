@@ -458,9 +458,12 @@ static void show_messages(View *view, const Loaded *loaded)
     tui_list_select(view->message_list, row);
 }
 
+// is_picture says whether attachment is shown as a picture: a video as its
+// first frame.
 static bool is_picture(const Attachment *attachment)
 {
-    return !attachment->missing && str_starts_with(attachment->mime_type, S("image/"));
+    String type = attachment->mime_type;
+    return !attachment->missing && (str_starts_with(type, S("image/")) || str_starts_with(type, S("video/")));
 }
 
 // lay_pictures lays out the pictures of message from line y in a row width

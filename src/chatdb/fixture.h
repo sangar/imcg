@@ -28,6 +28,7 @@ typedef struct FixtureMessage {
     bool from_me;
     int reaction;
     const char *attachment;
+    const char *attachment_type; // image/heic when nullptr
     bool edited;
     bool unsent;
     int64_t reacts_to;

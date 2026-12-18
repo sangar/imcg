@@ -6,11 +6,13 @@
 #include "mc/platform/platform.h"
 
 #include "platform/thumbnail.h"
+#include "platform/video.h"
 
 enum {
     PICTURES_MAX = 48,                 // under the 64 pictures a libtui screen holds
     PICTURES_BYTES = 192 * 1024 * 1024, // what the pictures kept take, put away beyond it
     ANIMATION_BYTES = 8 * 1024 * 1024,  // what one animation's frames take
+    VIDEO_FRAME_MS = 66,                // 15 frames a second
 };
 
 // Decoding is one picture asked of the thread and given back, in an arena of
@@ -52,6 +54,32 @@ struct Pictures {
     uint32_t next_id;
 };
 
+// decode_poster reads the first frame of the video in the file at path as
+// thumbnail_decode reads a still.
+static bool decode_poster(Arena *arena, const char *path, int max_side, Thumbnail *thumbnail)
+{
+    int width;
+    int height;
+    Video *video = video_open(path, max_side, VIDEO_FRAME_MS, &width, &height);
+    if (video == nullptr) {
+        return false;
+    }
+    uint8_t **frames = arena_push(arena, sizeof *frames);
+    frames[0] = arena_push(arena, (size_t)width * (size_t)height * 3);
+    bool read = video_read(video, frames[0]);
+    video_close(video);
+    *thumbnail = (Thumbnail){ width, height, 1, frames, arena_push(arena, sizeof(int)) };
+    return read;
+}
+
+// decode_picture reads the picture in the file at path, or a video's first
+// frame, as thumbnail_decode reads a picture.
+static bool decode_picture(Arena *arena, const char *path, int max_side, Thumbnail *thumbnail)
+{
+    return thumbnail_decode(arena, path, max_side, ANIMATION_BYTES, thumbnail) ||
+           decode_poster(arena, path, max_side, thumbnail);
+}
+
 static void *run_pictures(void *argument)
 {
     Pictures *pictures = argument;
@@ -62,8 +90,7 @@ static void *run_pictures(void *argument)
             continue;
         }
         const char *path = str_cstr(decoding->arena, decoding->path);
-        decoding->decoded =
-            thumbnail_decode(decoding->arena, path, decoding->max_side, ANIMATION_BYTES, &decoding->thumbnail);
+        decoding->decoded = decode_picture(decoding->arena, path, decoding->max_side, &decoding->thumbnail);
         if (!queue_push(pictures->decoded, decoding)) {
             arena_destroy(decoding->arena);
             continue;

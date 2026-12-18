@@ -92,9 +92,11 @@ void chatdb_fixture_add(ChatDbFixture *fixture, FixtureMessage message)
     if (message.attachment != NULL) {
         must(sqlite3_prepare_v2(fixture->handle,
                                 "INSERT INTO attachment (filename, transfer_name, uti, mime_type, total_bytes, is_sticker)"
-                                " VALUES (?, 'photo.heic', 'public.heic', 'image/heic', 2048, 0)",
+                                " VALUES (?, 'photo.heic', 'public.heic', ?, 2048, 0)",
                                 -1, &statement, NULL));
         sqlite3_bind_text(statement, 1, message.attachment, -1, SQLITE_STATIC);
+        const char *type = message.attachment_type != NULL ? message.attachment_type : "image/heic";
+        sqlite3_bind_text(statement, 2, type, -1, SQLITE_STATIC);
         must(sqlite3_step(statement));
         must(sqlite3_finalize(statement));
         must(sqlite3_prepare_v2(fixture->handle, "INSERT INTO message_attachment_join VALUES (?, last_insert_rowid())",

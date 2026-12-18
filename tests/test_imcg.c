@@ -998,6 +998,31 @@ static void thumbnails_are_upright_rgb(Checks *checks, Arena *arena)
     check(checks, !thumbnail_decode(arena, "out/tui_links.db", 64, 1 << 20, &thumbnail), "a file that is no picture is not");
 }
 
+static void videos_are_read_upright(Checks *checks, Arena *arena)
+{
+    enum { SIDE = 8 };
+    int width = 0;
+    int height = 0;
+    Video *video = video_open("tests/fixtures/red-blue.mov", SIDE, 100, &width, &height);
+    uint8_t rgb[SIDE * SIDE * 3];
+    size_t frames = 0;
+    bool red_first = false;
+    while (video != nullptr && width * height <= SIDE * SIDE && video_read(video, rgb)) {
+        red_first = frames == 0 ? is_near(rgb[0], 255) && is_near(rgb[2], 0) : red_first;
+        frames++;
+    }
+    video_close(video);
+    check(checks,
+          width == SIDE && height == SIDE && frames == 5 && red_first && is_near(rgb[0], 0) && is_near(rgb[2], 255),
+          "a video is read scaled down, a frame every 100 ms, red and then blue");
+    check(checks, video_open("out/tui_links.db", SIDE, 100, &width, &height) == nullptr, "a file that is no video is not");
+    Thumbnail poster = { 0 };
+    check(checks,
+          decode_picture(arena, "tests/fixtures/red-blue.mov", 64, &poster) && poster.frame_count == 1 &&
+              poster.width == 16 && is_near(poster.frames[0][0], 255),
+          "a video's picture is its first frame");
+}
+
 // image_cells is how many of the screen's cells show a picture.
 static int image_cells(Shown *shown)
 {
@@ -1038,6 +1063,32 @@ static void tui_shows_pictures(Checks *checks, Arena *arena)
     screen_render(shown.screen, &rendered);
     check(checks, image_cells(&shown) == 8 * 8 && str_contains(str_builder_finish(&rendered), S("\x1b_Ga=T,")),
           "a decoded picture shows under its message, sent in kitty's protocol");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
+}
+
+static void tui_shows_videos(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_videos.db");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Watch",
+                                                       .attachment = "tests/fixtures/red-blue.mov",
+                                                       .attachment_type = "video/quicktime", .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    bool started = pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK;
+    draw(&shown, 80, 24);
+    for (int i = 0; started && i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    draw(&shown, 80, 24);
+    check(checks, started && image_cells(&shown) > 0, "a video shows its first frame under its message");
     pictures_stop(view->pictures);
     view->pictures = nullptr;
     close_shown(&shown);
@@ -1242,8 +1293,10 @@ int main(void)
     tui_follows_new_messages(&checks, arena);
     tui_links_urls_and_files(&checks, arena);
     thumbnails_are_upright_rgb(&checks, arena);
+    videos_are_read_upright(&checks, arena);
     tui_shows_pictures(&checks, arena);
     tui_animates_pictures(&checks, arena);
+    tui_shows_videos(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

@@ -29,7 +29,7 @@ All four commands work against Messages.app, checked by hand on 13 November. `se
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | Photos in the TUI, on unmerged libtui and libmc | 18 December 2026 | 190 checks, green |
+| imcg | Photos, GIFs and videos' first frames in the TUI, on unmerged libtui and libmc | 18 December 2026 | 200 checks, green |
 
 ## Proof of concept
 
@@ -138,9 +138,10 @@ Now. Messages.app shows each photo in the conversation; the TUI shows only its n
 3. [x] **Thumbnails from ImageIO,** upright, at most twice the pixels of 8 lines on the longer side, made on a thread in `src/pictures.c` and the 48 last found kept in memory. ImageIO's headers clash with libtui's `Rect` and libmc's `Style`, so the decoder compiles apart, as `src/platform/thumbnail_darwin.c`.
 4. [x] **The messages pane on the list,** a message per row, scrolling a line at a time as the log did, with `/`, `n` and `N` scrolling to the matching message. A synthetic chat showed its photo in Rex on 18 December. A first try moved a selection from message to message instead, which no chat app does; libtui #16 added the list's `scroll` for it.
 5. [x] **GIFs that move,** and animated PNG and WebP: every frame decoded with its delay, made smaller to keep one animation within 8 MB, and the next sent when its time comes, on 18 December. The pictures kept are put away past 192 MB as well as past 48.
-6. [ ] **Pin libtui's master** once libmc #87 and libtui #14, #15 and #16 are merged; imcg pins their merge on libtui's `imcg-images` branch until then.
+6. [x] **A video's first frame,** read with AVFoundation in `src/platform/video_darwin.m`, the one Objective-C file, which turns and scales frames as the video is meant to be seen, on 18 December.
+7. [ ] **Pin libtui's master** once libmc #87 and libtui #14, #15 and #16 are merged; imcg pins their merge on libtui's `imcg-images` branch until then.
 
-Videos (a poster frame, then playing in place) come after, by decoding frames on a thread.
+Playing a video in place, by a click on its first frame, comes after, by decoding frames on a thread.
 
 ## Feature ideas
 

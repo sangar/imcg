@@ -87,9 +87,11 @@ static const char *const SQLITE_FLAGS[] = {
     "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED",
 };
 static const char *const FRAMEWORKS[] = { "CoreServices", "SystemConfiguration", "CoreFoundation", "CoreGraphics",
-                                          "ImageIO" };
-// PLATFORM_SOURCES are compiled apart from the rest, whose code is one translation unit.
-static const char *const PLATFORM_SOURCES[] = { "src/platform/thumbnail_darwin.c" };
+                                          "ImageIO",      "Foundation",          "AVFoundation",   "CoreMedia",
+                                          "CoreVideo" };
+// PLATFORM_SOURCES are compiled apart from the rest, whose code is one translation unit. AVFoundation, which
+// reads videos, is Objective-C only.
+static const char *const PLATFORM_SOURCES[] = { "src/platform/thumbnail_darwin.c", "src/platform/video_darwin.m" };
 static const char *const LIBMC_DIR = "deps/libtui/deps/libmc";
 static const char *const PROGRAM = "imcg";
 static const char *const TESTS = "out/test_imcg";
@@ -1141,6 +1143,7 @@ static void compile_unit(const Report *report, const Build *build, const char *s
     Command command = { 0 };
     push_compile_command(&command, build);
     push_diagnostics_color(report, &command);
+    command_push(&command, "-fobjc-arc");
     command_push(&command, source);
     for (size_t i = 0; i < sizeof PLATFORM_SOURCES / sizeof *PLATFORM_SOURCES; i++) {
         command_push(&command, PLATFORM_SOURCES[i]);
