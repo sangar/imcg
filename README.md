@@ -1,17 +1,40 @@
 # imcg
 
-Reads, watches and sends iMessages from the shell. See [ROADMAP.md](ROADMAP.md).
+iMessage in the terminal on macOS. imcg reads, watches and sends messages, either in a full-screen view or as commands that scripts can call. The commands take the same flags as [imsg](https://github.com/steipete/imsg) and print the same output.
+
+![imcg's full-screen view: the chats on the left, and a group chat with a photo on the right](docs/screenshot.png)
+
+## Requirements
+
+- macOS on Apple silicon
+- clang 18 or newer, such as Xcode's Command Line Tools (`xcode-select --install`)
+- curl and network access the first time you build, to fetch the pinned dependencies
+- Full Disk Access for your terminal, to read `~/Library/Messages/chat.db`
+- Automation permission for your terminal to control Messages, to send
+
+When a permission is missing, imcg says which one and opens its pane in System Settings.
+
+## Install
+
+```sh
+git clone https://github.com/sangar/imcg.git
+cd imcg
+cc tools/build.c -o nob
+./nob install    # ~/.local/bin/imcg; PREFIX=/usr/local ./nob install for /usr/local/bin
+```
+
+`./nob uninstall` removes it again.
 
 ## Usage
 
-The command lines and output are imsg's; see [PLAN.md](PLAN.md) for the flags and fields, and where imcg differs.
+See [PLAN.md](PLAN.md) for every flag and field, and where imcg differs from imsg.
 
 ```sh
-imcg                                   # full-screen TUI
+imcg                                   # full-screen view
 imcg chats --limit 10 --json
 imcg history --chat-id 42 --limit 20 --attachments --json
 imcg watch --chat-id 42 --reactions --json
-imcg send --to "+4712345678" --text "on my way"
+imcg send --to "+15555550123" --text "on my way"
 imcg send --chat-id 42 --file ~/Desktop/photo.jpg
 ```
 
@@ -39,17 +62,19 @@ It is drawn in the terminal's own colours, or with `NO_COLOR` in none. A message
 
 `imcg send <to> --file <path>` copies the file to `~/Library/Messages/Attachments/imcg/` first, since Messages sends a file it cannot read as a generic file without its contents. The copies are never removed, so that directory grows with every file sent; delete old ones by hand.
 
-## Build
+## Development
 
 ```sh
 cc tools/build.c -o nob
 ./nob          # ./imcg
+./nob test     # the tests
 ./nob ci       # checks, tests and the release build
-./nob install  # to ~/.local/bin, or $PREFIX/bin
 ./nob --help   # every command and flag
 ```
 
 The steps go to stderr, as a live list in a terminal and a line each otherwise; `--verbose` shows the commands. It exits 1 when a step fails, 2 for a wrong command line and 130 after Ctrl-C.
+
+`./nob check` and `./nob ci` also need Ruby and the modern-c checker at `~/.agents/tools/modern-c/modern-c`. What is done and what comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## Profile
 
