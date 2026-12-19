@@ -13,6 +13,8 @@
 #include "../src/typedstream.c"
 #include "../src/watch_cmd.c"
 #include "../src/loader.c"
+#include "../src/pictures.c"
+#include "../src/playing.c"
 #include "../src/tui.c"
 
 typedef struct Checks {
@@ -819,6 +821,20 @@ static void tui_moves_through_chats(Checks *checks, Arena *arena)
     close_shown(&shown);
 }
 
+static void tui_takes_clicks(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_clicks.db");
+    View *view = shown.view;
+    press(&shown, "\x1b[<0;6;3M");
+    check(checks, load(&shown, 1) && view->shown_chat == 2 && has_focus(view, view->chat_list), "a click on a chat opens it");
+    press(&shown, "\x1b[<0;40;22M");
+    check(checks, has_focus(view, view->composer.element), "a click in the message box writes there");
+    press(&shown, "\x1b[<0;40;5M");
+    check(checks, has_focus(view, view->message_list), "a click on the messages goes to them");
+    close_shown(&shown);
+}
+
 static void tui_takes_a_message(Checks *checks, Arena *arena)
 {
     Shown shown;
@@ -935,6 +951,302 @@ static void tui_links_urls_and_files(Checks *checks, Arena *arena)
           "an attachment on disk shows its name, linked to its file");
     check(checks, shows(&shown, "+4700000001 Preview") && !shows(&shown, "pluginPayloadAttachment"),
           "a link preview's file is left out");
+    close_shown(&shown);
+}
+
+// RED_OVER_BLUE is a PNG two pixels wide and four high: two rows of red over two of blue.
+static const String RED_OVER_BLUE = { "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x04\x08\x02\x00\x00\x00\x2b\x8d\x79\x6e\x00\x00\x00\x13\x49\x44\x41\x54\x78\xda\x63\xf8\xcf\xc0\x00\x44\x0c\x50\x0a\xce\x00\x51\x00\x6f\xac\x07\xf9\x94\x7d\x27\x06\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82", 76 };
+
+// write_red_over_blue puts RED_OVER_BLUE in a file and returns its path.
+static String write_red_over_blue(Arena *arena)
+{
+    String path = path_absolute(arena, S("out/red over blue.png"));
+    Error written = file_write_all(path, RED_OVER_BLUE, 0644, nullptr);
+    return written == ERR_OK ? path : S("");
+}
+
+// TWO_FRAMES is a GIF four pixels square: red for 50 ms, then blue over its
+// top left quarter for 200 ms.
+static const String TWO_FRAMES = { "\x47\x49\x46\x38\x39\x61\x04\x00\x04\x00\x91\x00\x00\xff\x00\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\x21\xff\x0b\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x04\x05\x00\x00\x00\x2c\x00\x00\x00\x00\x04\x00\x04\x00\x00\x02\x0a\x04\x08\x10\x20\x40\x80\x00\x01\x02\x05\x00\x21\xf9\x04\x04\x14\x00\x00\x00\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x03\x4c\x98\x14\x00\x3b", 100 };
+
+static String write_two_frames(Arena *arena)
+{
+    String path = path_absolute(arena, S("out/two frames.gif"));
+    Error written = file_write_all(path, TWO_FRAMES, 0644, nullptr);
+    return written == ERR_OK ? path : S("");
+}
+
+static bool is_near(uint8_t value, uint8_t wanted)
+{
+    return value > wanted ? value - wanted <= 2 : wanted - value <= 2;
+}
+
+static void thumbnails_are_upright_rgb(Checks *checks, Arena *arena)
+{
+    Thumbnail thumbnail = { 0 };
+    bool decoded = thumbnail_decode(arena, str_cstr(arena, write_red_over_blue(arena)), 64, 1 << 20, &thumbnail);
+    const uint8_t *first = decoded ? thumbnail.frames[0] : nullptr;
+    check(checks,
+          decoded && thumbnail.width == 2 && thumbnail.height == 4 && thumbnail.frame_count == 1 &&
+              is_near(first[0], 255) && is_near(first[2], 0) && is_near(first[3 * 7], 0) && is_near(first[3 * 7 + 2], 255),
+          "a picture is decoded upright, as RGB");
+    decoded = thumbnail_decode(arena, str_cstr(arena, write_two_frames(arena)), 64, 1 << 20, &thumbnail);
+    const uint8_t *second = decoded && thumbnail.frame_count == 2 ? thumbnail.frames[1] : nullptr;
+    check(checks,
+          second != nullptr && thumbnail.delays_ms[0] == 50 && thumbnail.delays_ms[1] == 200 && is_near(second[2], 255) &&
+              is_near(second[3 * 15], 255),
+          "an animation's frames are decoded whole, each with its delay");
+    check(checks, !thumbnail_decode(arena, "out/tui_links.db", 64, 1 << 20, &thumbnail), "a file that is no picture is not");
+}
+
+static void videos_are_read_upright(Checks *checks, Arena *arena)
+{
+    enum { SIDE = 8 };
+    int width = 0;
+    int height = 0;
+    Video *video = video_open("tests/fixtures/red-blue.mov", SIDE, 100, &width, &height);
+    uint8_t rgb[SIDE * SIDE * 3];
+    size_t frames = 0;
+    bool red_first = false;
+    int64_t at_ms = -1;
+    while (video != nullptr && width * height <= SIDE * SIDE && video_read(video, rgb, &at_ms)) {
+        red_first = frames == 0 ? is_near(rgb[0], 255) && is_near(rgb[2], 0) : red_first;
+        frames++;
+    }
+    video_close(video);
+    check(checks,
+          width == SIDE && height == SIDE && frames == 5 && at_ms == 400 && red_first && is_near(rgb[0], 0) &&
+              is_near(rgb[2], 255),
+          "a video is read scaled down, a frame every 100 ms, red and then blue");
+    check(checks, video_open("out/tui_links.db", SIDE, 100, &width, &height) == nullptr, "a file that is no video is not");
+    Thumbnail poster = { 0 };
+    check(checks,
+          decode_picture(arena, "tests/fixtures/red-blue.mov", 64, &poster) && poster.frame_count == 1 &&
+              poster.width == 16 && is_near(poster.frames[0][0], 255),
+          "a video's picture is its first frame");
+}
+
+// frame_at waits for the frame playing shows at now_ms to be number.
+static const VideoFrame *frame_at(Playing *playing, int64_t now_ms, uint64_t number, int64_t *next_ms)
+{
+    const VideoFrame *frame = nullptr;
+    for (int i = 0; i < 5000; i++) {
+        frame = playing_frame(playing, now_ms, next_ms);
+        if (frame != nullptr && frame->number == number) {
+            return frame;
+        }
+        clock_sleep_ms(1);
+    }
+    return frame;
+}
+
+static void videos_play(Checks *checks, Arena *arena)
+{
+    Playing *playing;
+    check(checks, playing_start(S("tests/fixtures/red-blue.mov"), 8, ignore_ready, nullptr, &playing, nullptr) == ERR_OK,
+          "a video starts playing");
+    // At 66 ms, the fixture's 12 frames a second are read at 0, 132, 198, 264, 396 and 462 ms.
+    int64_t next_ms;
+    const VideoFrame *first = frame_at(playing, 1000, 0, &next_ms);
+    check(checks, first != nullptr && first->number == 0 && is_near(first->rgb[0], 255),
+          "a video's first frame shows when it comes");
+    const VideoFrame *red = frame_at(playing, 1263, 2, &next_ms);
+    bool red_until_due = red != nullptr && red->number == 2 && is_near(red->rgb[0], 255) && next_ms == 1264;
+    const VideoFrame *blue = frame_at(playing, 1264, 3, &next_ms);
+    check(checks, red_until_due && blue != nullptr && blue->number == 3 && is_near(blue->rgb[2], 255),
+          "each frame shows at its time into the video");
+    const VideoFrame *last = frame_at(playing, 1462, 5, &next_ms);
+    bool ended = false;
+    for (int i = 0; i < 5000 && !(ended = playing_ended(playing, 1462 + VIDEO_FRAME_MS)); i++) {
+        clock_sleep_ms(1);
+    }
+    check(checks, last != nullptr && last->number == 5 && !playing_ended(playing, 1462 + VIDEO_FRAME_MS - 1) && ended,
+          "a video ends a frame's time after its last frame shows");
+    playing_stop(playing);
+    check(checks, playing_start(S("out/tui_links.db"), 8, ignore_ready, nullptr, &playing, nullptr) == ERR_OK, "a file that is no video starts too");
+    ended = false;
+    for (int i = 0; i < 5000 && !(ended = playing_ended(playing, 0)); i++) {
+        clock_sleep_ms(1);
+    }
+    check(checks, ended && playing_frame(playing, 0, &next_ms) == nullptr, "and ends with no frame");
+    playing_stop(playing);
+    (void)arena;
+}
+
+// image_cells is how many of the screen's cells show a picture.
+static int image_cells(Shown *shown)
+{
+    int cells = 0;
+    for (int y = 0; y < screen_height(shown->screen); y++) {
+        for (int x = 0; x < screen_width(shown->screen); x++) {
+            cells += screen_cell(shown->screen, x, y)->image != 0;
+        }
+    }
+    return cells;
+}
+
+static void tui_shows_pictures(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_pictures.db");
+    String photo = write_red_over_blue(arena);
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Look",
+                                                       .attachment = str_cstr(arena, photo), .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    check(checks, pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK, "the pictures' thread starts");
+    draw(&shown, 80, 24);
+    String waiting = str_concat(arena, S("Look photo.heic                │\n"),
+                                str_concat(arena, str_repeat(arena, S("┃                        ┃│                                                    │\n"), 8),
+                                           S("┃                        ┃└")));
+    check(checks, str_contains(picture(&shown), waiting), "a picture being decoded takes its lines");
+    for (int i = 0; i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    draw(&shown, 80, 24);
+    StringBuilder rendered = str_builder_create(arena, 8192);
+    screen_render(shown.screen, &rendered);
+    check(checks, image_cells(&shown) == 8 * 8 && str_contains(str_builder_finish(&rendered), S("\x1b_Ga=T,")),
+          "a decoded picture shows under its message, sent in kitty's protocol");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
+}
+
+// rendered is what the terminal is sent for the screen as it now is.
+static String rendered(Shown *shown)
+{
+    StringBuilder out = str_builder_create(shown->arena, 8192);
+    screen_render(shown->screen, &out);
+    return str_builder_finish(&out);
+}
+
+static void tui_shows_videos(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_videos.db");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Watch",
+                                                       .attachment = "tests/fixtures/red-blue.mov",
+                                                       .attachment_type = "video/quicktime", .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    bool started = pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK;
+    draw(&shown, 80, 24);
+    for (int i = 0; started && i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    draw(&shown, 80, 24);
+    check(checks, started && image_cells(&shown) > 0, "a video shows its first frame under its message");
+    check(checks, str_contains(picture(&shown), S(" ▶ ")) && str_contains(rendered(&shown), S(",z=-1073741825,")),
+          "a video shows a play badge over its first frame, which lies under it");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
+}
+
+// click_picture clicks the first cell of the screen that shows a picture.
+static void click_picture(Shown *shown)
+{
+    for (int y = 0; y < screen_height(shown->screen); y++) {
+        for (int x = 0; x < screen_width(shown->screen); x++) {
+            if (screen_cell(shown->screen, x, y)->image != 0) {
+                press(shown, str_cstr(shown->arena, str_format(shown->arena, "\x1b[<0;%d;%dM", x + 1, y + 1)));
+                return;
+            }
+        }
+    }
+}
+
+// sent_frame waits for the picture to be sent again.
+static bool sent_frame(Shown *shown)
+{
+    for (int i = 0; i < 5000; i++) {
+        pictures_take(shown->view->pictures);
+        element_invalidate(shown->view->message_list, WORK_PAINT);
+        draw(shown, 80, 24);
+        if (str_contains(rendered(shown), S("\x1b_Ga=T,"))) {
+            return true;
+        }
+        clock_sleep_ms(1);
+    }
+    return false;
+}
+
+static void tui_plays_videos(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_playing.db");
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Watch",
+                                                       .attachment = "tests/fixtures/red-blue.mov",
+                                                       .attachment_type = "video/quicktime", .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    bool started = pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK;
+    tui_set_time(view->ui, 1000);
+    check(checks, started && sent_frame(&shown), "a video's first frame is sent");
+    draw(&shown, 80, 24);
+    bool still = !str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    click_picture(&shown);
+    check(checks, still && sent_frame(&shown) && !str_contains(picture(&shown), S("▶")),
+          "a click on a video plays it in place, with no badge");
+    click_picture(&shown);
+    bool stopped = sent_frame(&shown);
+    tui_set_time(view->ui, 2000);
+    draw(&shown, 80, 24);
+    check(checks,
+          stopped && !str_contains(rendered(&shown), S("\x1b_Ga=T,")) &&
+              str_contains(picture(&shown), S(" ▶ ")),
+          "a second click stops it, and its first frame shows again");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
+    close_shown(&shown);
+}
+
+static void tui_animates_pictures(Checks *checks, Arena *arena)
+{
+    Shown shown;
+    open_shown(&shown, arena, "out/tui_animation.db");
+    String gif = write_two_frames(arena);
+    chatdb_fixture_add(shown.writer, (FixtureMessage){ .id = 10, .chat = 1, .text = "Haha",
+                                                       .attachment = str_cstr(arena, gif), .handle = 1,
+                                                       .seconds = 200 });
+    while (shown.view->message_count < 3 && load(&shown, 1)) {
+    }
+    View *view = shown.view;
+    view->pictures_shown = true;
+    view->cell = (TuiSize){ 8, 16 };
+    check(checks, pictures_start(ignore_ready, nullptr, &view->pictures, nullptr) == ERR_OK, "the pictures' thread starts");
+    draw(&shown, 80, 24);
+    for (int i = 0; i < 5000 && !pictures_take(view->pictures); i++) {
+        clock_sleep_ms(1);
+    }
+    element_invalidate(view->message_list, WORK_PAINT);
+    tui_set_time(view->ui, 1000);
+    draw(&shown, 80, 24);
+    bool first = str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    tui_set_time(view->ui, 1040);
+    draw(&shown, 80, 24);
+    bool early = str_contains(rendered(&shown), S("\x1b_Ga=T,"));
+    tui_set_time(view->ui, 1050);
+    draw(&shown, 80, 24);
+    check(checks, first && !early && str_contains(rendered(&shown), S("\x1b_Ga=T,")),
+          "a GIF's next frame is sent when the one before has shown for its delay");
+    pictures_stop(view->pictures);
+    view->pictures = nullptr;
     close_shown(&shown);
 }
 
@@ -1089,10 +1401,18 @@ int main(void)
     tui_says_it_is_loading(&checks, arena);
     tui_is_drawn(&checks, arena);
     tui_moves_through_chats(&checks, arena);
+    tui_takes_clicks(&checks, arena);
     tui_takes_a_message(&checks, arena);
     tui_reports_a_failed_send(&checks, arena);
     tui_follows_new_messages(&checks, arena);
     tui_links_urls_and_files(&checks, arena);
+    thumbnails_are_upright_rgb(&checks, arena);
+    videos_are_read_upright(&checks, arena);
+    videos_play(&checks, arena);
+    tui_shows_pictures(&checks, arena);
+    tui_animates_pictures(&checks, arena);
+    tui_shows_videos(&checks, arena);
+    tui_plays_videos(&checks, arena);
     tui_text_is_fitted(&checks, arena);
     output_is_formatted(&checks, arena);
     arena_destroy(arena);

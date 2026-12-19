@@ -29,7 +29,7 @@ All four commands work against Messages.app, checked by hand on 13 November. `se
 
 | Repository | State | Last commit | Tests |
 |---|---|---|---|
-| imcg | Links in the TUI | 18 December 2026 | 185 checks, green |
+| imcg | Photos, GIFs and videos in the TUI, on unmerged libtui and libmc | 18 December 2026 | 210 checks, green |
 
 ## Proof of concept
 
@@ -106,7 +106,7 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 ## TUI
 
 - [x] **A full-screen TUI** (`imcg` with no arguments), done on 13 November: chats on the left with unread marks kept in memory, the open chat's last 300 messages on the right, an input line that sends on a worker thread, and updates every 250 ms. `src/tui.c` is tested by feeding keys and comparing what the screen shows. Older history beyond 300 messages and mouse support are not done.
-- [x] **The TUI on libtui,** done on 17 December: panes with focus, a filter for the chats, a search in the messages, a message box with readline's keys, a help dialog, hints and errors on the last line, and the terminal's own colours. `src/loader.c` reads `chat.db` on a thread of its own, since a read takes 30 to 200 ms in a database of 300,000 messages. `q` quits; Esc no longer does. The mouse stays off, so the terminal can still select text.
+- [x] **The TUI on libtui,** done on 17 December: panes with focus, a filter for the chats, a search in the messages, a message box with readline's keys, a help dialog, hints and errors on the last line, and the terminal's own colours. `src/loader.c` reads `chat.db` on a thread of its own, since a read takes 30 to 200 ms in a database of 300,000 messages. `q` quits; Esc no longer does. The mouse stayed off, so the terminal could still select text, until 18 December: a click now opens a chat, goes to a pane and, for videos, will play one, and selecting text takes the terminal's own modifier, such as Shift-drag.
 - [x] **Links in the messages,** done on 18 December: URLs, and the names of attachments on disk, are OSC 8 hyperlinks, which the terminal opens. Attachments show their name instead of their path, and a link preview's `.pluginPayloadAttachment` file is left out, since its URL is in the text. libmc's `LogBuffer` ([libmc#86](https://github.com/sangar/libmc/pull/86)) and libtui's styled text ([libtui#13](https://github.com/sangar/libtui/pull/13)) keep the links; Rex was seen to receive them, but opening one by a click is not checked yet.
 - [x] **Contact names voted across accounts:** the name with the most weight wins, since the same person often has cards in several accounts. An account weighs its number of cards, halved for each month since its database last changed, so the main account in use outvotes small and abandoned ones.
 
@@ -133,12 +133,14 @@ Done on 13 November, ahead of the POC sign-off, because it is the most useful th
 
 Now. Messages.app shows each photo in the conversation; the TUI shows only its name. The bar is a photo under its message, sized to the pane, in a terminal that speaks kitty's graphics protocol, such as Rex, kitty or Ghostty, and the name as now everywhere else.
 
-1. [ ] **Rows of different heights in libtui's list,** so a message with a photo takes the rows it needs. `tui_list` gets a height for each row; today every row is one high and the messages pane is a `tui_log` of text lines.
-2. [ ] **Know whether the terminal shows pictures,** by asking with kitty's `a=q` query in libmc's `reply.h` and reporting the answer from libtui's session, with the cell size in pixels from `tui_session_cell`.
-3. [ ] **Thumbnails from ImageIO** for HEIC, JPEG, PNG and a GIF's first frame, made on a thread and kept in memory. ImageIO's headers clash with libtui's `Rect` and libmc's `Style`, so the code compiles apart, as `src/platform/thumbnail_darwin.c`.
-4. [ ] **The messages pane on the list,** a message per row with its selection as the focus, and `/`, `n` and `N` selecting the matching message.
-
-Videos (a poster frame, then playing in place) and GIFs that move come after, by decoding frames on a thread.
+1. [x] **Rows of different heights in libtui's list,** so a message with a photo takes the rows it needs. In libtui #14 on 18 December, with a message taller than the pane read a line or a page at a time, and in #16 rows that sit at the bottom and wrapped styled text with search marks.
+2. [x] **Know whether the terminal shows pictures,** by asking with kitty's `a=q` query in libmc's `reply.h` (libmc #87) and reporting the answer from libtui's session (libtui #15), with the cell size in pixels from `tui_session_cell`. Rex answers OK.
+3. [x] **Thumbnails from ImageIO,** upright, at most twice the pixels of 8 lines on the longer side, made on a thread in `src/pictures.c` and the 48 last found kept in memory. ImageIO's headers clash with libtui's `Rect` and libmc's `Style`, so the decoder compiles apart, as `src/platform/thumbnail_darwin.c`.
+4. [x] **The messages pane on the list,** a message per row, scrolling a line at a time as the log did, with `/`, `n` and `N` scrolling to the matching message. A synthetic chat showed its photo in Rex on 18 December. A first try moved a selection from message to message instead, which no chat app does; libtui #16 added the list's `scroll` for it.
+5. [x] **GIFs that move,** and animated PNG and WebP: every frame decoded with its delay, made smaller to keep one animation within 8 MB, and the next sent when its time comes, on 18 December. The pictures kept are put away past 192 MB as well as past 48.
+6. [x] **A video's first frame,** read with AVFoundation in `src/platform/video_darwin.m`, the one Objective-C file, which turns and scales frames as the video is meant to be seen, on 18 December.
+7. [x] **A click plays a video in place,** and another stops it: `src/playing.c` reads 15 frames a second, 8 ahead, on a thread of its own, and a list in libtui says where in a row a click lands (`TuiListSpec.click`, on its `list-clicks` branch), on 18 December. A video plays without sound, and stops at its end. A ▶ over its first frame tells it from a photo: the frame lies under the text, with libtui's `TuiImage.z` (libtui #18, on libmc #88, which adds kitty's `z`).
+8. [ ] **Pin libtui's master** once libmc #87 and #88 and libtui #14 to #18 are merged; imcg pins their merge on libtui's `imcg-images` branch, on libmc's `imcg-images`, until then.
 
 ## Feature ideas
 

@@ -8,19 +8,18 @@
 
 #include "mc/platform/platform.h"
 #include "mc/term/ansi.h"
-#include "mc/term/logbuf.h"
 #include "mc/text/unicode.h"
 #include "tui/canvas.h"
 #include "tui/element.h"
 #include "tui/hints.h"
 #include "tui/input.h"
 #include "tui/list.h"
-#include "tui/log.h"
 #include "tui/session.h"
 #include "tui/text.h"
 
 #include "cli.h"
 #include "loader.h"
+#include "pictures.h"
 #include "send.h"
 
 enum {
@@ -32,8 +31,10 @@ enum {
     NAME_COLUMN = 3, // after the selection's marker and the unread mark
     DRAFT_BYTES = 4096,
     FILTER_BYTES = 128,
-    LOG_LINES = 1 << 16,
-    LOG_BYTES = 1 << 24,
+    MESSAGE_MARGIN = 1, // columns left free on each side of a message
+    PICTURE_X = 3,      // the column pictures start in, under the time
+    PICTURE_LINES = 8,  // the most lines a picture takes
+    PICTURE_SCALE = 2,  // pixels a picture has for each of a cell's, for a Retina screen
     NOTICE_MS = 3000,
     SEND_CHECK_MS = 100,
     GLYPH_CURSOR = 0x2588, // █
@@ -45,6 +46,7 @@ static const Rgb BLACK = { 0, 0, 0 };
 static const Rgb RED = { 205, 0, 0 };
 static const Rgb CYAN = { 0, 205, 205 };
 static const Rgb WHITE = { 229, 229, 229 };
+static const Rgb BADGE = { 40, 40, 40 };
 
 // ---- state ----
 
@@ -94,8 +96,9 @@ typedef enum Ending { END_NONE, END_QUIT, END_INTERRUPTED } Ending;
 // hints, notices or a search at the bottom. names are the chats' as shown.
 // unread marks chats with messages you have not read; moving to one clears its
 // mark, but not the chat shown at start, and only in memory, since imcg never
-// writes chat.db. rows are the chats the filter keeps, and first_lines where
-// each message starts in log.
+// writes chat.db. rows are the chats the filter keeps, and lines each message
+// as styled text. Pictures show when the terminal said it shows them and how
+// many pixels a cell has.
 struct View {
     Arena *scratch;
     Tui *ui;
@@ -114,14 +117,16 @@ struct View {
 
     Arena *messages_arena;
     Message *messages;
-    uint64_t *first_lines;
+    String *lines;
     size_t message_count;
     int64_t shown_chat; // the one messages are from, or 0
-    LogBuffer *log;
-    TuiLogPosition position;
+    String messages_placeholder;
+    Pictures *pictures;
+    bool pictures_shown;
+    TuiSize cell;
 
     Element chat_list;
-    Element log_view;
+    Element message_list;
     TextBox composer;
     TextBox chat_filter;
     TextBox message_search;
@@ -330,7 +335,7 @@ static void show_chats(View *view, const Loaded *loaded)
         open_chat_at(view, 0);
     }
     if (count == 0) {
-        tui_log_set_placeholder(view->log_view, S("No messages yet"));
+        view->messages_placeholder = S("No messages yet");
     }
     filter_chats(view);
 }
@@ -394,7 +399,7 @@ static String message_line(Arena *arena, const Message *message, bool shows_read
     String who = one_line(arena, cli_person(&sender));
     String body = cli_message_body(arena, message);
     bool unread = !message->from_me && !message->read && message->event == EVENT_NONE;
-    return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s\n", unread ? "\x1b[1;36m•\x1b[0m " : "  ",
+    return str_format(arena, "%s\x1b[2m%s\x1b[0m \x1b[1m%.*s\x1b[0m %.*s%s", unread ? "\x1b[1;36m•\x1b[0m " : "  ",
                       time_text, (int)who.len, who.data, (int)body.len, body.data,
                       shows_read ? " \x1b[2mread\x1b[0m" : "");
 }
@@ -410,33 +415,23 @@ static size_t last_sent(const View *view)
     return view->message_count;
 }
 
-// message_at_bottom is the index of the newest message in view.
-static size_t message_at_bottom(const View *view)
+// write_lines puts each message's line in arena. As in Messages, only the
+// newest of mine says it was read.
+static void write_lines(View *view, Arena *arena)
 {
-    size_t i = view->message_count - 1;
-    while (view->position.held && i > 0 && view->first_lines[i] > view->position.anchor) {
-        i--;
-    }
-    return i;
-}
-
-// write_log writes the messages to log anew. As in Messages, only the newest
-// of mine says it was read.
-static void write_log(View *view)
-{
-    logbuf_clear(view->log);
+    view->lines = arena_push(arena, (view->message_count + 1) * sizeof *view->lines);
     size_t newest_mine = last_sent(view);
     for (size_t i = 0; i < view->message_count; i++) {
         const Message *message = &view->messages[i];
         ArenaMark mark = arena_mark(view->scratch);
-        view->first_lines[i] = logbuf_end(view->log);
-        logbuf_write(view->log, message_line(view->scratch, message, i == newest_mine && message->read));
+        view->lines[i] = str_copy(arena, message_line(view->scratch, message, i == newest_mine && message->read));
         arena_release(mark);
     }
 }
 
-// show_messages replaces the messages shown. A view scrolled up in the same
-// chat stays at its message, and at the oldest one when that is gone.
+// show_messages replaces the messages shown. A view at the newest message
+// follows new ones, and one scrolled up in the same chat keeps its message at
+// the bottom, or the oldest when that is gone.
 static void show_messages(View *view, const Loaded *loaded)
 {
     const Chat *open = open_chat(view);
@@ -444,28 +439,168 @@ static void show_messages(View *view, const Loaded *loaded)
         arena_destroy(loaded->arena);
         return;
     }
-    bool holds = view->position.held && view->message_count > 0 &&
-                 chat_ids_contain(open->ids, open->id_count, view->shown_chat);
-    size_t bottom = holds ? message_at_bottom(view) : 0;
+    size_t bottom = tui_list_selected(view->message_list);
+    bool holds = bottom + 1 < view->message_count && chat_ids_contain(open->ids, open->id_count, view->shown_chat);
     int64_t held_id = holds ? view->messages[bottom].id : 0;
-    uint64_t held_line = holds ? view->position.anchor - view->first_lines[bottom] : 0;
 
     arena_destroy(view->messages_arena);
     view->messages_arena = loaded->arena;
     view->messages = loaded->messages;
     view->message_count = loaded->message_count;
-    view->first_lines = arena_push(loaded->arena, (loaded->message_count + 1) * sizeof *view->first_lines);
     view->shown_chat = loaded->chat_id;
-    write_log(view);
+    write_lines(view, loaded->arena);
 
-    view->position = (TuiLogPosition){ .held = holds, .anchor = logbuf_first(view->log) };
+    size_t row = holds || view->message_count == 0 ? 0 : view->message_count - 1;
     for (size_t i = 0; holds && i < view->message_count; i++) {
-        if (view->messages[i].id == held_id) {
-            view->position.anchor = view->first_lines[i] + held_line;
-        }
+        row = view->messages[i].id == held_id ? i : row;
     }
-    tui_log_set_placeholder(view->log_view, S("No messages in this chat"));
-    tui_log_show(view->log_view, view->log, &view->position);
+    view->messages_placeholder = S("No messages in this chat");
+    tui_list_set_count(view->message_list, view->message_count);
+    tui_list_select(view->message_list, row);
+}
+
+static bool is_video(const Attachment *attachment)
+{
+    return str_starts_with(attachment->mime_type, S("video/"));
+}
+
+// is_picture says whether attachment is shown as a picture: a video as its
+// first frame.
+static bool is_picture(const Attachment *attachment)
+{
+    return !attachment->missing && (str_starts_with(attachment->mime_type, S("image/")) || is_video(attachment));
+}
+
+// picture_side is the most pixels a picture is decoded at on its longer side.
+static int picture_side(const View *view)
+{
+    return PICTURE_LINES * view->cell.height * PICTURE_SCALE;
+}
+
+// draw_play_badge draws a play button in the middle of picture, a video's
+// first frame.
+static void draw_play_badge(Screen *screen, Rect picture)
+{
+    String badge = S(" ▶ ");
+    int width = (int)unicode_width(badge);
+    if (picture.width < width) {
+        return;
+    }
+    Rect at = { picture.x + (picture.width - width) / 2, picture.y + picture.height / 2, width, 1 };
+    screen_paint(screen, at, BADGE);
+    screen_text(screen, at.x, at.y, at.width, badge, WHITE, ATTR_BOLD);
+}
+
+// lay_pictures lays out the pictures of message from line y in a row width
+// wide, draws them on canvas unless that is nullptr, and returns the lines
+// they take: PICTURE_LINES for one still being decoded, and none for one that
+// cannot be shown. A video's first frame has a play button over it until it
+// plays. places, unless nullptr, gets where each attachment shows.
+static int lay_pictures(const View *view, const Message *message, int width, Canvas *canvas, int y, Rect *places)
+{
+    if (view->pictures == nullptr || !view->pictures_shown || view->cell.width == 0 || view->cell.height == 0) {
+        return 0;
+    }
+    int max_side = picture_side(view);
+    TuiSize most = { width - PICTURE_X - MESSAGE_MARGIN, PICTURE_LINES };
+    int64_t now_ms = tui_now_ms(view->ui);
+    int lines = 0;
+    for (size_t i = 0; i < message->attachment_count && most.width > 0; i++) {
+        if (!is_picture(&message->attachments[i])) {
+            continue;
+        }
+        String path = message->attachments[i].path;
+        bool loading;
+        int64_t next_ms;
+        const TuiImage *image = pictures_find(view->pictures, path, max_side, now_ms, &next_ms, &loading);
+        if (image == nullptr) {
+            lines += loading ? PICTURE_LINES : 0;
+            continue;
+        }
+        TuiSize cells = tui_image_cells(image->size, most, view->cell);
+        Rect place = { PICTURE_X, y + lines, cells.width, cells.height };
+        if (places != nullptr) {
+            places[i] = place;
+        }
+        if (canvas != nullptr) {
+            bool video = is_video(&message->attachments[i]);
+            TuiImage shown = *image;
+            shown.z = video ? -1 : 0;
+            tui_image_draw(canvas_screen(canvas), place, shown);
+            if (video && !pictures_playing(view->pictures, path)) {
+                draw_play_badge(canvas_screen(canvas), place);
+            }
+            if (next_ms != INT64_MAX) {
+                canvas_animate_at(canvas, next_ms);
+            }
+        }
+        lines += cells.height;
+    }
+    return lines;
+}
+
+static int message_height(size_t row, int width, const void *state)
+{
+    const View *view = state;
+    int text_width = width - 2 * MESSAGE_MARGIN;
+    if (text_width < 1) {
+        return 1;
+    }
+    return wrapped_rows(view->lines[row], text_width) +
+           lay_pictures(view, &view->messages[row], width, nullptr, 0, nullptr);
+}
+
+// paint_message draws a message's line, its search marked, and its pictures under it.
+static void paint_message(Canvas *canvas, size_t row, bool selected, const void *state)
+{
+    const View *view = state;
+    TuiSize size = canvas_size(canvas);
+    int text_width = size.width - 2 * MESSAGE_MARGIN;
+    if (text_width < 1) {
+        return;
+    }
+    String line = view->lines[row];
+    canvas_wrapped(canvas, (Rect){ MESSAGE_MARGIN, 0, text_width, size.height }, 0, line,
+                   tui_text_string(&view->message_search.text));
+    lay_pictures(view, &view->messages[row], size.width, canvas, wrapped_rows(line, text_width), nullptr);
+}
+
+// message_clicked plays or stops a video clicked at x, y in a message.
+static void message_clicked(Element list, size_t row, int x, int y, void *state)
+{
+    View *view = state;
+    const Message *message = &view->messages[row];
+    int width = element_frame(list).width - 2; // in the border, as the list lays out its rows
+    int text_width = width - 2 * MESSAGE_MARGIN;
+    if (message->attachment_count == 0 || text_width < 1) {
+        return;
+    }
+    Rect *places = arena_push(view->scratch, message->attachment_count * sizeof *places);
+    memset(places, 0, message->attachment_count * sizeof *places);
+    lay_pictures(view, message, width, nullptr, wrapped_rows(view->lines[row], text_width), places);
+    for (size_t i = 0; i < message->attachment_count; i++) {
+        if (!rect_contains(places[i], x, y) || !is_video(&message->attachments[i])) {
+            continue;
+        }
+        Err err;
+        if (pictures_play(view->pictures, message->attachments[i].path, picture_side(view), &err) != ERR_OK) {
+            show_notice(view, true, "%s", err.msg);
+        }
+        element_invalidate(list, WORK_PAINT);
+    }
+}
+
+// paint_no_messages says why there are no messages.
+static void paint_no_messages(Canvas *canvas, const void *state)
+{
+    const View *view = state;
+    if (view->message_count > 0) {
+        return;
+    }
+    TuiSize size = canvas_size(canvas);
+    String text = view->messages_placeholder;
+    int x = (size.width - (int)unicode_width(text)) / 2;
+    canvas_text(canvas, x > 0 ? x : 0, size.height / 2, text, BLACK, ATTR_DEFAULT_FG | ATTR_ITALIC);
 }
 
 static void show_loaded(View *view, const Loaded *loaded)
@@ -520,8 +655,9 @@ static void start_send(View *view)
     }
     view->job = job;
     tui_text_clear(&view->composer.text);
-    view->position = (TuiLogPosition){ 0 };
-    element_invalidate(view->log_view, WORK_PAINT);
+    if (view->message_count > 0) {
+        tui_list_select(view->message_list, view->message_count - 1);
+    }
 }
 
 // finish_send says how a finished send went. The text of one that failed goes
@@ -660,7 +796,7 @@ static void clear_chat_filter(View *view)
 
 static void mark_matches(View *view)
 {
-    tui_log_search(view->log_view, tui_text_string(&view->message_search.text), false);
+    element_invalidate(view->message_list, WORK_PAINT);
 }
 
 static void clear_message_search(View *view)
@@ -669,11 +805,30 @@ static void clear_message_search(View *view)
     mark_matches(view);
 }
 
-static void find_message(View *view, bool older)
+// find_message scrolls to the next message that holds the search, ignoring
+// case and styles: older or newer than the one at the bottom, or that one with
+// here_too.
+static void find_message(View *view, bool older, bool here_too)
 {
-    if (view->message_search.text.len > 0 && !tui_log_find(view->log_view, view->scratch, older)) {
-        show_notice(view, false, older ? "No older match" : "No newer match");
+    String search = tui_text_string(&view->message_search.text);
+    if (search.len == 0 || view->message_count == 0) {
+        return;
     }
+    size_t at = tui_list_selected(view->message_list);
+    ArenaMark mark = arena_mark(view->scratch);
+    String wanted = unicode_lower(view->scratch, search);
+    size_t found = SIZE_MAX;
+    for (size_t step = here_too ? 0 : 1; found == SIZE_MAX && (older ? step <= at : at + step < view->message_count);
+         step++) {
+        size_t i = older ? at - step : at + step;
+        found = str_contains(unicode_lower(view->scratch, ansi_strip(view->scratch, view->lines[i])), wanted) ? i : found;
+    }
+    arena_release(mark);
+    if (found == SIZE_MAX) {
+        show_notice(view, false, older ? "No older match" : "No newer match");
+        return;
+    }
+    tui_list_select(view->message_list, found);
 }
 
 // is_done is whether event leaves a search with what it found: Enter, or a Tab.
@@ -712,8 +867,8 @@ static bool message_search_event(Element self, const Event *event, void *state)
         clear_message_search(view);
     }
     if (event->key == KEY_ESCAPE || is_done(event)) {
-        close_search(box, view->log_view);
-        find_message(view, true);
+        close_search(box, view->message_list);
+        find_message(view, true, true);
         return true;
     }
     bool taken = edit(box, event);
@@ -802,18 +957,20 @@ static bool discard_event(Element self, const Event *event, void *state)
 // half_page moves the focused pane by half its height.
 static bool half_page(View *view, int direction)
 {
-    if (has_focus(view, view->log_view)) {
-        tui_log_scroll(view->log_view, direction * element_bounds(view->log_view).height / 2);
+    int half = element_bounds(has_focus(view, view->chat_list) ? view->chat_list : view->message_list).height / 2;
+    if (has_focus(view, view->message_list)) {
+        for (int i = 0; i < half; i++) {
+            tui_list_move(view->message_list, direction < 0 ? TUI_LIST_UP : TUI_LIST_DOWN);
+        }
         return true;
     }
     if (!has_focus(view, view->chat_list) || view->row_count == 0) {
         return false;
     }
     size_t selected = tui_list_selected(view->chat_list);
-    size_t half = (size_t)element_bounds(view->chat_list).height / 2;
     size_t last = view->row_count - 1;
-    size_t row = direction < 0 ? (selected > half ? selected - half : 0)
-                               : (last - selected > half ? selected + half : last);
+    size_t row = direction < 0 ? (selected > (size_t)half ? selected - (size_t)half : 0)
+                               : (last - selected > (size_t)half ? selected + (size_t)half : last);
     tui_list_select(view->chat_list, row);
     chat_moved(view->chat_list, row, view);
     return true;
@@ -845,12 +1002,10 @@ static bool escape(View *view, bool in_messages)
 static bool workspace_event(Element self, const Event *event, void *state)
 {
     View *view = state;
-    bool in_messages = has_focus(view, view->log_view);
+    bool in_messages = has_focus(view, view->message_list);
     bool in_chats = has_focus(view, view->chat_list);
     if (event->key == KEY_PAGE_UP || event->key == KEY_PAGE_DOWN) {
-        int page = element_bounds(view->log_view).height - 3;
-        tui_log_scroll(view->log_view, event->key == KEY_PAGE_UP ? -page : page);
-        return true;
+        return tui_list_move(view->message_list, event->key == KEY_PAGE_UP ? TUI_LIST_PAGE_UP : TUI_LIST_PAGE_DOWN);
     }
     if (!in_messages && !in_chats) {
         return false;
@@ -881,7 +1036,7 @@ static bool workspace_event(Element self, const Event *event, void *state)
         return quit(view);
     }
     if (in_messages && (is_char(event, 'n') || is_char(event, 'N'))) {
-        find_message(view, is_char(event, 'n'));
+        find_message(view, is_char(event, 'n'), false);
         return true;
     }
     return false;
@@ -925,7 +1080,7 @@ static void place_panes(View *view, int width, int height)
     arena_release(mark);
     int composer = 2 + (rows < COMPOSER_ROWS_MAX ? (int)rows : COMPOSER_ROWS_MAX);
     element_set_frame(view->chat_list, (Rect){ 0, 0, left, body });
-    element_set_frame(view->log_view, (Rect){ left, 0, right, body - composer });
+    element_set_frame(view->message_list, (Rect){ left, 0, right, body - composer });
     element_set_frame(box->element, (Rect){ left, body - composer, right, composer });
     Element footer[] = { view->hints, view->notice, view->chat_filter.element, view->message_search.element };
     for (size_t i = 0; i < countof(footer); i++) {
@@ -945,7 +1100,7 @@ static void label_panes(View *view)
     }
     String messages_info = S("");
     if (view->message_count > 0) {
-        messages_info = str_format(scratch, "%zu/%zu", message_at_bottom(view) + 1, view->message_count);
+        messages_info = str_format(scratch, "%zu/%zu", tui_list_selected(view->message_list) + 1, view->message_count);
     }
     String title = S("Messages");
     for (size_t i = 0; i < view->chat_count; i++) {
@@ -957,10 +1112,10 @@ static void label_panes(View *view)
     if (view->chat_count > 0) {
         recipient = str_concat(scratch, S("To "), view->names[view->open]);
     }
-    int room = element_frame(view->log_view).width - 20;
+    int room = element_frame(view->message_list).width - 20;
     border_label(&view->chats_info, view->chat_list, element_set_info, chats_info);
-    border_label(&view->messages_info, view->log_view, element_set_info, messages_info);
-    border_label(&view->messages_title, view->log_view, element_set_title, fit(scratch, title, room));
+    border_label(&view->messages_info, view->message_list, element_set_info, messages_info);
+    border_label(&view->messages_title, view->message_list, element_set_title, fit(scratch, title, room));
     border_label(&view->composer_title, view->composer.element, element_set_title, fit(scratch, recipient, room));
     border_label(&view->composer_info, view->composer.element, element_set_info,
                  view->job != nullptr ? S("sending…") : S(""));
@@ -986,7 +1141,7 @@ static void arrange_footer(View *view)
         view->hinted = focused;
         if (element_equal(focused, view->chat_list)) {
             tui_hints_set(view->hints, CHATS_HINTS, countof(CHATS_HINTS));
-        } else if (element_equal(focused, view->log_view)) {
+        } else if (element_equal(focused, view->message_list)) {
             tui_hints_set(view->hints, MESSAGES_HINTS, countof(MESSAGES_HINTS));
         } else if (element_equal(focused, view->composer.element)) {
             tui_hints_set(view->hints, COMPOSER_HINTS, countof(COMPOSER_HINTS));
@@ -1006,8 +1161,7 @@ static void draw_too_small(Screen *screen, int width, int height)
     screen_wrapped(screen, (Rect){ 0, 0, width, height }, 0, S(text), (TextStyle){ .attrs = ATTR_DEFAULT_FG });
 }
 
-// view_draw brings screen up to date. The log view moves a place held too
-// near the oldest message only as it paints, so the labels come again after.
+// view_draw brings screen up to date.
 static void view_draw(Screen *screen, void *context)
 {
     View *view = context;
@@ -1022,8 +1176,9 @@ static void view_draw(Screen *screen, void *context)
     arrange_footer(view);
     label_panes(view);
     tui_frame(view->ui, view->scratch, screen);
-    label_panes(view);
-    tui_frame(view->ui, view->scratch, screen);
+    if (view->pictures != nullptr) {
+        pictures_tidy(view->pictures, screen);
+    }
 }
 
 // ---- the tree ----
@@ -1068,7 +1223,7 @@ static View *view_create(Arena *arena, ColorDepth depth)
     *view = (View){
         .scratch = arena_create(0),
         .ui = tui_create(arena, depth == COLOR_DEPTH_NONE ? COLOR_DEPTH_NONE : COLOR_DEPTH_16),
-        .log = logbuf_create(LOG_LINES, LOG_BYTES),
+        .messages_placeholder = S("Loading messages…"),
         .composer = { .prompt = " ", .multiline = true },
         .chat_filter = { .prompt = "Filter chats: " },
         .message_search = { .prompt = "Search messages: " },
@@ -1086,10 +1241,13 @@ static View *view_create(Arena *arena, ColorDepth depth)
     add(workspace, view->chat_list);
     attach(view->chat_list, (ElementSpec){ .position = TUI_ABSOLUTE, .pass_through = true,
                                            .ops = { .paint = paint_no_chats }, .state = view });
-    view->log_view = tui_log_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL });
-    tui_log_show(view->log_view, view->log, &view->position);
-    tui_log_set_placeholder(view->log_view, S("Loading messages…"));
-    add(workspace, view->log_view);
+    view->message_list =
+        tui_list_create(view->ui, (ElementSpec){ .border = BORDER_NORMAL },
+                        (TuiListSpec){ .paint_row = paint_message, .height = message_height, .click = message_clicked,
+                                       .state = view, .from_bottom = true, .scroll = true });
+    add(workspace, view->message_list);
+    attach(view->message_list, (ElementSpec){ .position = TUI_ABSOLUTE, .pass_through = true,
+                                              .ops = { .paint = paint_no_messages }, .state = view });
     add_text_box(view, arena, workspace, &view->composer,
                  (ElementSpec){ .border = BORDER_NORMAL, .ops = { .event = composer_event } }, DRAFT_BYTES);
     add_text_box(view, arena, workspace, &view->chat_filter,
@@ -1106,7 +1264,6 @@ static View *view_create(Arena *arena, ColorDepth depth)
 
 static void view_destroy(View *view)
 {
-    logbuf_destroy(view->log);
     Arena *arenas[] = { view->chats_info.arena,     view->messages_title.arena, view->messages_info.arena,
                         view->composer_title.arena, view->composer_info.arena,  view->notice_text.arena,
                         view->chats_arena,          view->messages_arena,       view->scratch };
@@ -1137,6 +1294,10 @@ static bool take_event(TuiSession *session, const Event *event, void *context)
         show_loaded(view, loaded);
     }
     finish_send(view);
+    if (view->pictures != nullptr && pictures_take(view->pictures)) {
+        element_invalidate(view->message_list, WORK_PAINT);
+    }
+    view->cell = tui_session_cell(session);
     if (tui_now_ms(view->ui) >= view->notice_until_ms) {
         clear_notice(view);
     }
@@ -1152,6 +1313,14 @@ static bool take_event(TuiSession *session, const Event *event, void *context)
 static void wake(void *context)
 {
     tui_session_wake(context);
+}
+
+static void pictures_answered(TuiSession *session, bool shown, void *context)
+{
+    View *view = context;
+    view->pictures_shown = shown;
+    view->cell = tui_session_cell(session);
+    element_invalidate(view->message_list, WORK_PAINT);
 }
 
 // wait_for_send waits for a send the view was left during, once the terminal
@@ -1176,7 +1345,7 @@ Error run_tui(ChatDb *db, const Contacts *contacts, bool *interrupted, Err *err)
 {
     Arena *arena = arena_create(0);
     TuiSession *session;
-    Error error = tui_session_open(arena, (TuiSessionModes){ .paste = true }, &session, err);
+    Error error = tui_session_open(arena, (TuiSessionModes){ .mouse = true, .paste = true }, &session, err);
     if (error != ERR_OK) {
         arena_destroy(arena);
         return error;
@@ -1184,9 +1353,14 @@ Error run_tui(ChatDb *db, const Contacts *contacts, bool *interrupted, Err *err)
     View *view = view_create(arena, tui_session_depth(session));
     error = loader_start(db, contacts, wake, session, &view->loader, err);
     if (error == ERR_OK) {
-        error = tui_session_run(session, view->ui,
-                                (TuiSessionLoop){ .event = take_event, .tick = tick, .draw = view_draw, .context = view },
-                                err);
+        error = pictures_start(wake, session, &view->pictures, err);
+        if (error == ERR_OK) {
+            error = tui_session_run(session, view->ui,
+                                    (TuiSessionLoop){ .event = take_event, .tick = tick, .draw = view_draw,
+                                                      .images = pictures_answered, .context = view },
+                                    err);
+            pictures_stop(view->pictures);
+        }
         loader_stop(view->loader);
     }
     tui_session_close(session);
