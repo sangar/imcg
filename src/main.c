@@ -4,6 +4,13 @@
 #include "mc/platform/platform.h"
 #include "mc/platform/terminal.h"
 
+#include "chatdb/chatdb.h"
+#include "chatdb/contacts.h"
+#include "cli.h"
+#include "send.h"
+#include "tui.h"
+#include "watch_cmd.h"
+
 #include "chatdb/chatdb.c"
 #include "cli.c"
 #include "chatdb/contacts.c"
