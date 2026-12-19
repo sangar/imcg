@@ -86,3 +86,7 @@ Targets:    macos-aarch64 only; Messages.app and chat.db exist only on macOS.
 ```
 
 Dependencies are pinned in `deps.lock` and fetched by the build: [libtui](https://github.com/sangar/libtui), which pins the [libmc](https://github.com/sangar/libmc) it is built on, and SQLite.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
