@@ -75,7 +75,8 @@ static const char *const WARNING_FLAGS[] = {
 // A sanitizer finding stops the tests rather than scrolling past.
 static const char *const DEBUG_FLAGS[] = { "-g", "-O0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                            "-fno-omit-frame-pointer" };
-static const char *const RELEASE_FLAGS[] = { "-g", "-O2" };
+static const char *const RELEASE_FLAGS[] = { "-O2" };
+static const char *const RELEASE_LINK_FLAGS[] = { "-Wl,-S" };
 // SQLite's header is a system header to the project, so its warnings do not
 // fail the build.
 static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libtui/include", "-Ideps/libtui/deps/libmc/include",
@@ -1156,6 +1157,9 @@ static void compile_unit(const Report *report, const Build *build, const char *s
     for (size_t i = 0; i < sizeof FRAMEWORKS / sizeof *FRAMEWORKS; i++) {
         command_push(&command, "-framework");
         command_push(&command, FRAMEWORKS[i]);
+    }
+    if (build->release) {
+        command_push_many(&command, RELEASE_LINK_FLAGS, sizeof RELEASE_LINK_FLAGS / sizeof *RELEASE_LINK_FLAGS);
     }
     command_push(&command, "-o");
     command_push(&command, binary);
